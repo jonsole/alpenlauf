@@ -792,7 +792,9 @@ async function start() {
   const applyGfx = () => {
     if (!changed || blackout) return
     changed = false
-    leave(whereabouts('Graphics: your own settings'))
+    const place = whereabouts('Graphics: your own settings')
+    // Come back skiing where you stood, not at the pause screen again.
+    leave(paused ? { ...place, at: mode === 'ski' ? [p.x, p.z, p.yaw] : undefined, player: undefined } : place)
   }
   gfxBox.addEventListener('click', (e) => {
     const b = e.target.closest('button'), s = b && SETTINGS.find((q) => q.key === b.parentElement.dataset.gfx)
