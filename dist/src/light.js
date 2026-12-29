@@ -282,6 +282,7 @@ export class Stage {
     // Without these there is no way to draw light brighter than white.
     if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) throw new Error('WebGL cannot draw into float pictures here')
     this.quality = quality
+    this.level = 0
     this.renderer = new T.WebGLRenderer({ canvas, context: gl })
     this.renderer.info.autoReset = false
     this.renderer.autoClear = false
@@ -409,7 +410,8 @@ export class Stage {
       void main() {
         vec2 c = vUv - 0.5; vec3 col;
         #ifdef LITE
-        col = scene(vUv) * uExposure + soft(tBloom, uGlow) * 0.11;
+        col = scene(vUv) * uExposure;
+        if (uGlow.x > 0.0) col += soft(tBloom, uGlow) * 0.11;
         #else
         float blur = uSpeed * dot(c, c);
         if (blur > 0.0004) { col = vec3(0.0); for (int i = 0; i < 6; i++) col += scene(vUv - c * blur * (float(i) + h(gl_FragCoord.xy)) / 6.0); col /= 6.0; }
@@ -468,7 +470,6 @@ export class Stage {
       t.viewport.set(0, 0, a, b)
       t.used = new T.Vector2(a / t.width, b / t.height)
     }
-    this.scenePass.uGlow.value = this.chain[0].used
     if (this.shaft) this.scenePass.uShaft.value = this.shaft.used
     this.pixels = H
     this.drawn = [W, H]
@@ -534,7 +535,15 @@ export class Stage {
     s.uSun.value.set(sun.x * 0.5 + 0.5, sun.y * 0.5 + 0.5, Math.max(0, Math.min(1, facing * 2 - 0.5)) * (1 - U.uCloud.value))
     s.tScene.value = this.main.texture
     s.uSpeed.value = speed
+    if (this.level >= 2) {
+      // Keep the same final shader and never sample a previous frame's glow.
+      s.tBloom.value = null
+      s.uGlow.value.set(0, 0)
+      pass(r, this.final, null)
+      return
+    }
     const { chain } = this, last = chain.length - 1
+    s.uGlow.value.copy(chain[0].used)
     // What a picture held before is of no use, except where the glow is added up.
     const from = (material, source, target, fresh) => {
       material.uniforms.tIn.value = source.texture

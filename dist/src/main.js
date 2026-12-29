@@ -145,7 +145,7 @@ async function start() {
   const meter = new Meter()
   // Keep it smooth: fewer pixels when frames take too long.
   const bounds = () => limits(innerWidth, innerHeight, devicePixelRatio, { least: quality.least, most: quality.most, ratio: quality.ratio })
-  const pace = new Pace(quality.first, ...bounds())
+  const pace = new Pace(quality.first, ...bounds(), quality.lite)
   if (saved.spare) pace.spare(true)
   let sharp = 1 // how much of the full picture is drawn: see pace.js
   const size = () => {
@@ -886,6 +886,7 @@ async function start() {
   function tick(dt, draw = true) {
     input.buttons()
     stage.renderer.info.reset()
+    stage.level = pace.level
     clock += dt
     const still = paused || (mapOpen && mode !== 'lobby'), move = still ? 0 : dt
     let who = p
@@ -955,7 +956,7 @@ async function start() {
     tick(dt)
     const code = performance.now() - from
     measure(ms, code)
-    if (!paused && !mapOpen && pace.frame(ms, code, mode !== 'lobby' && !blackout)) {
+    if (pace.frame(ms, code, !paused && !mapOpen && mode !== 'lobby' && !blackout)) {
       quality.pixels = pace.pixels
       sharp = stage.sharpen(innerWidth, innerHeight, quality.pixels)
     }

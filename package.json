@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "python3 -m http.server 8000 --directory dist",
-    "test": "node tests/save.mjs && node tests/bring.mjs && node tests/meter.mjs && node tests/pace.mjs && node tests/cull.mjs && node tests/chunks.mjs && node tests/renew.mjs && node tests/plan.mjs && node tests/passage.mjs && node tests/progress.mjs && node tests/run.mjs",
+    "test": "node tests/save.mjs && node tests/bring.mjs && node tests/meter.mjs && node tests/pace.mjs && node tests/settling.mjs && node tests/cull.mjs && node tests/chunks.mjs && node tests/renew.mjs && node tests/plan.mjs && node tests/passage.mjs && node tests/progress.mjs && node tests/run.mjs",
     "test:browser": "node tests/browser.mjs",
     "test:cost": "node tests/perf-probe.mjs low --check",
     "world": "node tools/build-world.mjs"

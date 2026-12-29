@@ -67,6 +67,8 @@ The runs, lifts and peaks are listed in `tools/resort-plan.mjs`. `npm run world`
 
 `npm run test:cost` counts what a frame costs on Low, from summit to village: triangles, draw calls, uploads and graphics memory. It fails if one of them grows past its limit. For the other settings: `node tests/perf-probe.mjs medium,high`. It draws in software, so it says nothing about the speed of a real phone.
 
+`node tests/perf-probe.mjs low results.json --effects` measures sprite coverage, snow copies and a full descent on Low. It compares normal detail with the strongest temporary reduction at the same resolution. The descent counts draw submissions with rasterisation disabled. The sprite and snow checks render in WebGL. Set `DIST` to another checkout’s `dist` directory to compare builds on the same machine. The snow map hashes should match for each path and frame rate.
+
 ### Publishing
 
 Pull requests and pushes to `main` run both sets of tests. When they pass, a push to `main` publishes `dist` to GitHub Pages (`.github/workflows/pages.yml`). This needs **Settings > Pages > Source** set to **GitHub Actions** once. The short commit hash is shown as the build number at the bottom of the pause menu.

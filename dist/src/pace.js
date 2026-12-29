@@ -15,7 +15,12 @@ export function limits(w, h, density, { least, most, ratio }) {
 
 export class Pace {
   // How many pixels to draw: to begin with, at least and at most.
-  constructor(pixels, least, most) {
+  constructor(pixels, least, most, lite = false) {
+    // Only Low can trade effects for time. Leave the selected graphics tier alone.
+    this.lite = lite
+    this.level = 0
+    this.restoreAfter = SOON
+    this.watch = 0
     Object.assign(this, { pixels, least, most, steady: false, sum: 0, n: 0, code: 0, rest: 0, good: 0, late: 0, patience: 4000, hold: 0, tried: null, since: 0, wait: SOON, trial: null, fails: 0, thrifty: false })
     this.fit(least, most)
   }
@@ -25,16 +30,27 @@ export class Pace {
     this.most = most
     if (this.trial) this.#settle(this.trial.back)
     this.pixels = clamp(this.pixels, this.least, this.most)
-    Object.assign(this, { sum: 0, n: 0, code: 0, rest: 3, good: 0, late: 0, hold: 0, tried: null })
+    this.hold = 0
+    this.#skip()
   }
   // A new run is another chance: have a go at full speed soon.
   again() {
     if (this.steady && this.since > 5000) this.wait = min(this.wait, this.since + 3000)
+    this.restoreAfter = SOON
+    this.watch = 0
+  }
+  // Menus and fades separate two stretches of skiing. Ignore the first few
+  // frames after a cut too, when the panoramas and shadows may need rebuilding.
+  #skip() {
+    this.sum = this.n = this.code = this.good = this.late = this.over = this.spareTime = 0
+    this.rest = max(3, this.rest)
+    this.tried = null
   }
   // To save the battery: never more than 30 frames a second.
   spare(on) {
     if (on === this.thrifty) return
     this.thrifty = on
+    this.#skip()
     if (on) this.#settle()
     else this.again()
   }
@@ -55,9 +71,32 @@ export class Pace {
     this.rest = 10
     return change
   }
-  // One frame of so many milliseconds, `code` of them spent in our own code. `calm`: may something
-  // be tried just now? True if `pixels` has changed.
+  // Low: first renew the distance less often, then leave out the glow. The same
+  // timing windows as resolution, but only after fewer pixels have had a chance.
+  #features(mean, work, time, slow, stalled) {
+    // A steady 30 by itself says nothing about how much time is left.
+    const late = mean > slow && abs(mean - 1000 / 30) > 1.5
+    this.watch = max(0, this.watch - time)
+    this.over = late ? this.over + time : 0
+    this.spareTime = !this.steady && mean < GOOD && work < 13 ? this.spareTime + time : 0
+    if (this.level < 2 && this.over >= 1350 && (stalled || this.hold || this.pixels <= this.least * 1.03)) {
+      // A quick reversal means full detail itself was too expensive. Back off
+      // for a long descent or until a new run, whichever comes first.
+      if (this.watch) this.restoreAfter = 5 * 60 * 1000
+      this.watch = 0
+      this.level++
+    } else if (this.level && this.spareTime >= this.restoreAfter) {
+      this.watch = SOON
+      this.level--
+    } else return false
+    this.over = this.spareTime = this.good = this.late = 0
+    this.rest = 3
+    return true
+  }
+  // One frame of so many milliseconds, `code` of them spent in our own code.
+  // Only measure during play. True if `pixels` has changed.
   frame(ms, code = 0, calm = true) {
+    if (!calm) return this.#skip(), false
     if (ms > 250) return false // a hiccup, or back from another tab
     if (this.steady) this.since += ms
     if (this.rest > 0) return this.rest--, false
@@ -81,8 +120,10 @@ export class Pace {
       this.wait = SOON
       return false
     }
+    const stalled = tried?.down && mean > slow && mean > tried.mean * 0.95
+    if (this.lite && this.#features(mean, work, time, slow, stalled)) return false
     // Fewer pixels were no help twice over: something else sets the speed.
-    if (tried?.down && mean > slow && mean > tried.mean * 0.95) {
+    if (stalled) {
       const failed = tried.failed + 1
       if (failed < 2 && this.#to(this.pixels * 0.72)) {
         this.tried = { ...tried, mean, failed }
@@ -90,6 +131,8 @@ export class Pace {
       }
       // Exactly 30 frames a second: the phone saves power, and may as well look good.
       this.hold = 20000
+      // Give the next feature step a full window before committing to 30.
+      if (this.lite && this.level < 2 && this.over) return false
       if (abs(mean - 1000 / 30) > 1.5) return this.#settle(tried.start)
       return this.#to(tried.start)
     }
@@ -111,7 +154,7 @@ export class Pace {
     this.late = max(0, this.late - time)
     // How long the frames take says nothing at 30 a second, so only a try can tell whether 60 would
     // do. Not if our own code alone is too slow for that, and with a coarser picture to make it easy.
-    if (this.steady && !this.thrifty && calm && this.since > this.wait && work < 13) {
+    if (this.steady && !this.thrifty && this.since > this.wait && work < 13) {
       const back = this.pixels
       this.steady = false
       const change = this.#to(this.fails ? this.least : back * 0.55)

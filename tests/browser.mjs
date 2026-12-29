@@ -2,6 +2,8 @@
 // damaged saves? It needs Playwright, which is not part of the repository:
 //   npm install --no-save playwright@1.63.0 && npx playwright install chromium
 import assert from 'node:assert/strict'
+import { spriteCoverage } from './sprites.mjs'
+import { snowTrace } from './low-probe.mjs'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -67,6 +69,31 @@ const run = (page, frames) => page.evaluate((n) => {
 }, frames)
 
 const tests = [
+  () => visit('Low snow settling across map seams', async (page) => {
+    const [full] = await page.evaluate(snowTrace, { lite: false, quick: true })
+    const [low] = await page.evaluate(snowTrace, { lite: true, quick: true })
+    assert.equal(low.map, full.map, 'all four snow channels must match the full patch')
+    assert.ok(low.texels < full.texels / 2 && low.copies <= full.copies)
+  }, { draw: true }),
+  () => visit('Low skips and restores bloom without changing resolution', async (page) => {
+    await dropIn(page)
+    const draws = await page.evaluate(() => {
+      const { stage, tick, pace } = lauftal, r = stage.renderer, render = r.render.bind(r)
+      let bloom = 0
+      r.render = (scene, camera) => {
+        if (stage.chain.includes(r.getRenderTarget())) bloom++
+        render(scene, camera)
+      }
+      return [0, 1, 2, 1, 0].map((level) => {
+        pace.level = level
+        bloom = 0
+        tick(1 / 30)
+        return [bloom, stage.scenePass.uGlow.value.x, ...stage.drawn]
+      })
+    })
+    const on = [5, 1, 480, 270]
+    assert.deepEqual(draws, [on, on, [0, 0, 480, 270], on, on])
+  }),
   () => visit('sound comes back after an interruption', async (page) => {
     await page.click('#openmap')
     const state = () => page.evaluate(() => lauftal.sound.ac?.state)
@@ -309,11 +336,20 @@ const tests = [
   () => visit('many resizes, one new picture', async (page) => {
     const made = () => page.evaluate(() => lauftal.stage.main.texture.uuid)
     const first = await made()
-    await page.evaluate(() => { for (let i = 0; i < 10; i++) dispatchEvent(new Event('resize')) })
-    await page.waitForTimeout(350)
+    await page.evaluate(() => {
+      const { stage } = lauftal, size = stage.size.bind(stage)
+      stage.resizeCount = 0
+      stage.size = (w, h) => {
+        stage.resizeCount++
+        size(w, h)
+      }
+      for (let i = 0; i < 10; i++) dispatchEvent(new Event('resize'))
+    })
+    await page.waitForFunction(() => lauftal.stage.resizeCount > 0, null, { timeout: 5000 })
+    assert.equal(await page.evaluate(() => lauftal.stage.resizeCount), 1, 'one resize after the burst')
     assert.equal(await made(), first, 'the same size needs no new picture')
     await page.setViewportSize({ width: 300, height: 500 })
-    await page.waitForTimeout(350)
+    await page.waitForFunction(() => lauftal.stage.main.width === 300 && lauftal.stage.main.height === 500, null, { timeout: 5000 })
     assert.notEqual(await made(), first)
     await run(page, 2)
   }, { draw: true }),
@@ -536,45 +572,7 @@ const tests = [
   () => visit('hidden points draw nothing', async (page) => {
     // The game's own vertex shaders, with every pixel they cover white: a big point that is to be
     // hidden (the 1st, 2nd, ...) and one in plain sight (the last), alone and together.
-    const seen = await page.evaluate(async () => {
-      const T = await import('three'), { renderer, scene } = lauftal.stage, N = 512, points = [], out = {}
-      scene.traverse((m) => m.isPoints && points.push(m))
-      const pixel = (2 * Math.tan(Math.PI / 6)) / N, camera = new T.PerspectiveCamera(60, 1, 0.1, 5000), target = new T.WebGLRenderTarget(N, N), rgba = new Uint8Array(N * N * 4)
-      camera.updateMatrixWorld()
-      const look = (name, is, at, attribute, values, uniforms) => {
-        const { material } = points.find(is), g = new T.BufferGeometry(), all = new T.Scene(), n = at.length
-        g.setAttribute('position', new T.Float32BufferAttribute(at.flat(), 3))
-        g.setAttribute(attribute, new T.Float32BufferAttribute(values.flat(), values[0].length))
-        const own = { uPixel: pixel, uTime: 0, uWind: new T.Vector3(), ...uniforms }
-        const mesh = new T.Points(g, new T.ShaderMaterial({
-          uniforms: { ...material.uniforms, ...Object.fromEntries(Object.entries(own).map(([k, value]) => [k, { value }])) },
-          vertexShader: material.vertexShader, fragmentShader: 'void main() { gl_FragColor = vec4(1.0); }', depthWrite: false, blending: T.NoBlending,
-        }))
-        mesh.frustumCulled = false
-        all.add(mesh)
-        const count = (from, some) => {
-          g.setDrawRange(from, some)
-          renderer.setRenderTarget(target)
-          renderer.setClearColor(0, 1)
-          renderer.clear()
-          renderer.render(all, camera)
-          renderer.readRenderTargetPixels(target, 0, 0, N, N, rgba)
-          return rgba.reduce((sum, v, i) => sum + (i % 4 === 0 && v > 127), 0)
-        }
-        out[name] = { hidden: at.slice(1).map((_, i) => count(i, 1)), shown: count(n - 1, 1), all: count(0, n) }
-      }
-      const behind = [0, 0, 10], ahead = [0, 0, -10], has = (m, a) => !!m.geometry.attributes[a]
-      // A cloud and a grain that are over, and a live cloud too close to the eye.
-      look('powder', (m) => m.material.uniforms.uWho, [behind, behind, behind, ahead], 'aLook', [[2, 0, 0, 0.5], [2, 0, 1, 0.5], [2, 0.45, 0, 0.5], [0.9, 0.45, 0, 0.5]], { uWho: new T.Vector3(0, 0, -6) })
-      // More flakes than fall in this weather.
-      look('flakes', (m) => has(m, 'seed'), [behind, ahead], 'seed', [[0, 0, -1.5 / 26, 0.9], [0, 0, -1.5 / 26, 0.3]], { uSnowfall: 0.5, uDrift: new T.Vector3() })
-      // Smoke that is only just leaving the chimney.
-      look('smoke', (m) => has(m, 'aSeed'), [behind, [0, -5, -30]], 'aSeed', [[0, 0], [0.3, 0]])
-      // Far lamps by day.
-      look('lamps', (m) => has(m, 'aLook') && !m.material.uniforms.uWho, [[0, 0, -100], ahead], 'aLook', [[1, 1, 1, 80], [1, 1, 1, 0.5]], { uNight: 0 })
-      renderer.setRenderTarget(null)
-      return out
-    })
+    const seen = await page.evaluate(spriteCoverage)
     for (const [name, wide] of Object.entries({ powder: 39.9, flakes: 9.3, smoke: 27.5, lamps: 22.2 })) {
       const { hidden, shown, all } = seen[name], what = name + ': ' + JSON.stringify(seen[name])
       assert.ok(hidden.every((n) => n === 0), what)
