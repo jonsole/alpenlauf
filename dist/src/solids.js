@@ -191,9 +191,21 @@ varying vec3 vPos, vN, vColor, vLocal; varying float vKind;
 uniform float uCap, uShine, uOpacity;
 void main() {
   vec3 view = normalize(cameraPosition - vPos), n = normalize(vN) * (gl_FrontFacing ? 1.0 : -1.0);
-  float sun = sunlight(vPos, n), dist = distance(cameraPosition, vPos);
+  float dist = distance(cameraPosition, vPos), grain = vnoise(vPos.xz * 7.0 + vPos.y * 9.0);
+  // Relief worked out from the place itself, not read from a picture: paint, timber and stone are
+  // rough, metal and glass are smooth. Close up only, and it fades before it can shimmer.
+  float polished = step(1.5, vKind) * step(vKind, 2.5) + step(0.5, vKind) * step(vKind, 1.5);
+  float closeUp = (1.0 - smoothstep(16.0, 80.0, dist)) * (1.0 - polished);
+  if (closeUp > 0.0) {
+    vec2 q = abs(n.y) > 0.65 ? vPos.xz : (abs(n.x) > abs(n.z) ? vPos.zy : vPos.xy);
+    float sc = 7.0, e = 0.022, h0 = vnoise(q * sc) + 0.5 * vnoise(q * sc * 3.1 + 5.0);
+    float hx = vnoise((q + vec2(e, 0.0)) * sc) + 0.5 * vnoise((q + vec2(e, 0.0)) * sc * 3.1 + 5.0);
+    float hy = vnoise((q + vec2(0.0, e)) * sc) + 0.5 * vnoise((q + vec2(0.0, e)) * sc * 3.1 + 5.0);
+    vec3 t = normalize(cross(n, vec3(0.0, 1.0, 0.0)) + vec3(0.002, 0.0, 0.001)), b = cross(n, t);
+    n = normalize(n + (t * (h0 - hx) + b * (h0 - hy)) * 2.6 * closeUp);
+  }
+  float sun = sunlight(vPos, n);
   vec3 lamps = lampLight(vPos, n), c = vColor;
-  float grain = vnoise(vPos.xz * 7.0 + vPos.y * 9.0);
   vec3 col = solidLight(c * (0.94 + 0.12 * grain), n, sun, 0.9) + c * lamps;
   vec3 r = reflect(-view, n);
   float fres = pow(1.0 - sat(dot(n, view)), 5.0), glass = step(0.5, vKind) * step(vKind, 1.5), metal = step(1.5, vKind) * step(vKind, 2.5);
