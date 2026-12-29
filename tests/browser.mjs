@@ -336,11 +336,20 @@ const tests = [
   () => visit('many resizes, one new picture', async (page) => {
     const made = () => page.evaluate(() => lauftal.stage.main.texture.uuid)
     const first = await made()
-    await page.evaluate(() => { for (let i = 0; i < 10; i++) dispatchEvent(new Event('resize')) })
-    await page.waitForTimeout(350)
+    await page.evaluate(() => {
+      const { stage } = lauftal, size = stage.size.bind(stage)
+      stage.resizeCount = 0
+      stage.size = (w, h) => {
+        stage.resizeCount++
+        size(w, h)
+      }
+      for (let i = 0; i < 10; i++) dispatchEvent(new Event('resize'))
+    })
+    await page.waitForFunction(() => lauftal.stage.resizeCount > 0, null, { timeout: 5000 })
+    assert.equal(await page.evaluate(() => lauftal.stage.resizeCount), 1, 'one resize after the burst')
     assert.equal(await made(), first, 'the same size needs no new picture')
     await page.setViewportSize({ width: 300, height: 500 })
-    await page.waitForTimeout(350)
+    await page.waitForFunction(() => lauftal.stage.main.width === 300 && lauftal.stage.main.height === 500, null, { timeout: 5000 })
     assert.notEqual(await made(), first)
     await run(page, 2)
   }, { draw: true }),
