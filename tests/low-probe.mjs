@@ -71,7 +71,7 @@ export async function snowTrace({ lite = true, quick = false } = {}) {
 
 export async function measureLow(page) {
   const sprites = await page.evaluate(spriteCoverage)
-  console.table([sprites])
+  console.table(Object.entries(sprites).map(([kind, { hidden, shown, all }]) => ({ kind, hidden: hidden.join(', '), shown, all })))
   const levels = await page.evaluate(() => 'level' in lauftal.pace ? [0, 2] : [0])
   const runs = []
   for (const level of levels) {
