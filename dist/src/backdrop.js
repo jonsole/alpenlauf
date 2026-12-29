@@ -171,10 +171,12 @@ export class Backdrop {
       look.h = Math.tan((view.fov * PI) / 360)
       look.w = look.h * view.aspect
       const seen = SIDES.map((_, k) => inView(k, look))
+      // Under load tolerate more parallax, but never postpone a jump or a light change.
+      const motion = this.stage.level >= 1 ? 2 / 3 : 1
       let best = null, dome = null, most = 1
       for (const [d, limit] of [[beyond, OUTSIDE], [near, NEAR]])
         for (const [k, s] of d.sides.entries()) {
-          const much = need(limit, seen[k], s.from.distanceTo(eye), drift(s.light, now), this.clock - s.at, d === near)
+          const much = need(limit, seen[k], s.from.distanceTo(eye) * motion, drift(s.light, now), this.clock - s.at, d === near)
           if (much > most) [best, dome, most] = [s, d, much]
         }
       if (!best || !dome.free.length) return

@@ -2,10 +2,12 @@
 // damaged saves? It needs Playwright, which is not part of the repository:
 //   npm install --no-save playwright@1.63.0 && npx playwright install chromium
 import assert from 'node:assert/strict'
+import { spriteCoverage } from './sprites.mjs'
+import { snowTrace } from './low-probe.mjs'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { extname, join, normalize } from 'node:path'
+import { extname, join, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
@@ -14,7 +16,7 @@ const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 const server = createServer(async (q, r) => {
   const path = normalize(decodeURIComponent(new URL(q.url, 'http://x').pathname))
   try {
-    const body = await readFile(join(root, path.endsWith('/') ? path + 'index.html' : path))
+    const body = await readFile(join(root, path.endsWith(sep) ? path + 'index.html' : path))
     r.writeHead(200, { 'content-type': types[extname(path) || '.html'] || 'application/octet-stream' }).end(body)
   } catch {
     r.writeHead(404).end()
@@ -61,6 +63,35 @@ const run = (page, frames) => page.evaluate((n) => {
 }, frames)
 
 const tests = [
+  () => visit('sprite coverage and Low snow settling across map seams', async (page) => {
+    const { visible, combined, ...rejected } = await page.evaluate(spriteCoverage)
+    assert.ok(visible > 0, 'visible powder must still draw')
+    assert.equal(combined, visible, 'only the live cloud covers pixels')
+    assert.deepEqual(rejected, { expired: 0, faded: 0, flakes: 0, smoke: 0, lamps: 0 })
+    const [full] = await page.evaluate(snowTrace, { lite: false, quick: true })
+    const [low] = await page.evaluate(snowTrace, { lite: true, quick: true })
+    assert.equal(low.map, full.map, 'all four snow channels must match the full patch')
+    assert.ok(low.texels < full.texels / 2 && low.copies <= full.copies)
+  }, { draw: true }),
+  () => visit('Low skips and restores bloom without changing resolution', async (page) => {
+    await dropIn(page)
+    const draws = await page.evaluate(() => {
+      const { stage, tick, pace } = lauftal, r = stage.renderer, render = r.render.bind(r)
+      let bloom = 0
+      r.render = (scene, camera) => {
+        if (stage.chain.includes(r.getRenderTarget())) bloom++
+        render(scene, camera)
+      }
+      return [0, 1, 2, 1, 0].map((level) => {
+        pace.level = level
+        bloom = 0
+        tick(1 / 30)
+        return [bloom, stage.scenePass.uGlow.value.x, ...stage.drawn]
+      })
+    })
+    const on = [5, 1, 480, 270]
+    assert.deepEqual(draws, [on, on, [0, 0, 480, 270], on, on])
+  }),
   () => visit('sound comes back after an interruption', async (page) => {
     await page.click('#openmap')
     const state = () => page.evaluate(() => lauftal.sound.ac?.state)

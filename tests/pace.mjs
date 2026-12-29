@@ -142,4 +142,36 @@ assert.equal(p.pixels, 740610)
   for (let i = 0; i < 300 && q.steady; i++) q.frame(33.3, 3)
   assert.ok(!q.steady, 'and back to full speed soon after')
 }
-console.log('Sharpness: all checks passed')
+// Low only. Five minutes of difficult skiing then clear slopes. Keep the
+// timing of the 30 fps cap in the trace, including the tries at full speed.
+const phone = () => new Pace(5.5e5, 3e5, 740610, true)
+const trace = (q, frame) => {
+  const changes = []
+  for (let t = 0; t < 300000;) {
+    const level = q.level, ms = Math.max(q.steady ? 2 * TICK : TICK, frame(t, level))
+    q.frame(ms, 8)
+    t += ms
+    if (level !== q.level) changes.push(q.level)
+  }
+  assert.ok(changes.length <= 8, changes.join(', '))
+  return changes
+}
+assert.deepEqual(trace(phone(), (t) => t < 90000 ? 45 : TICK), [1, 2, 1, 0])
+assert.deepEqual(trace(fresh(), () => 45), []) // tiers without the feature ladder
+assert.deepEqual(trace(phone(), () => 2 * TICK), []) // a 30 Hz screen
+// When one step alone buys 60 fps, bringing it back must not start a cycle.
+const marginal = phone()
+assert.deepEqual(trace(marginal, (_, level) => level ? TICK : 25), [1, 0, 1])
+marginal.again()
+assert.deepEqual(trace(marginal, () => TICK), [0])
+// Saving power still allows protecting 30 fps, but never tries full speed.
+const battery = new Pace(3e5, 3e5, 3e5, true)
+battery.spare(true)
+assert.deepEqual(trace(battery, (t) => t < 60000 ? TICK : t < 90000 ? 45 : TICK), [1, 2])
+assert.ok(battery.thrifty && battery.steady)
+// Menus, cuts and short bursts of late frames must not accumulate.
+const interrupted = new Pace(3e5, 3e5, 3e5, true)
+for (let i = 0; i < 600; i++) interrupted.frame(45, 8, i % 30 < 20)
+assert.equal(interrupted.level, 0)
+assert.equal(interrupted.steady, false)
+console.log('Sharpness and feature pacing: all checks passed')

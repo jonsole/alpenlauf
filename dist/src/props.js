@@ -494,10 +494,11 @@ export class Props {
     // A bulb with its halo; far away it is still a spark.
     this.lights = new T.Points(g, new T.ShaderMaterial({
       uniforms: U, transparent: true, depthWrite: false, blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneMinusSrcAlphaFactor,
-      vertexShader: COMMON + `attribute vec4 aLook; varying vec4 vC; varying float vCore; void main() { vec4 p = viewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * p; float d = max(-p.z, 0.1);
+      vertexShader: COMMON + `attribute vec4 aLook; varying vec4 vC; varying float vCore; void main() { vec4 p = viewMatrix * vec4(position, 1.0); float d = max(-p.z, 0.1);
+        if (uNight < 0.02 && d > 90.0) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); gl_PointSize = 1.0; return; }
         float halo = mix(1.0, 9.0, uNight), want = aLook.w * halo / (uPixel * d), size = max(want, mix(0.0, 2.2, uNight));
         gl_PointSize = clamp(size, 0.0, 420.0); vC = vec4(aLook.rgb, min(1.0, want * want / (size * size) * 6.0) * exp(-d * (uFog * 0.35 + uSnowfall * 0.004)) * (1.0 - smoothstep(1500.0, 5200.0, d) * 0.75));
-        vCore = halo; if (uNight < 0.02 && d > 90.0) gl_Position = vec4(2.0); }`,
+        vCore = halo; gl_Position = projectionMatrix * p; }`,
       fragmentShader: COMMON + `varying vec4 vC; varying float vCore; void main() { float r = length(gl_PointCoord - 0.5) * 2.0; float core = (1.0 - smoothstep(1.0 / vCore - 0.04, 1.0 / vCore + 0.06, r));
         float halo = pow(max(0.0, 1.0 - r), 2.6) * 0.62 * (1.0 + 2.0 * uSnowfall); vec3 lit = vC.rgb * (core * 9.0 + halo) * uNight * vC.a; vec3 day = vec3(0.75, 0.68, 0.5) * (uFill + uSunColor * 0.3) * core * (1.0 - uNight);
         gl_FragColor = vec4(lit + day, core * (1.0 - uNight)); }`,

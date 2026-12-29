@@ -6,19 +6,21 @@ import { writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { extname, join, normalize } from 'node:path'
+import { extname, join, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
-const args = process.argv.slice(2).filter((a) => a !== '--check'), check = process.argv.includes('--check')
+const args = process.argv.slice(2).filter((a) => !a.startsWith('--')), check = process.argv.includes('--check')
+const effects = process.argv.includes('--effects')
 const tiers = (args[0] || 'low,high').split(','), file = args[1]
+if (effects && (check || tiers.join(',') !== 'low')) throw Error('Use low --effects separately from --check')
 const LIMITS = { low: { memory: 215, most: 200000, draws: 150, kb: 80, late: 0 } } // MB, triangles in one frame, then means for a frame
 const root = process.env.DIST || fileURLToPath(new URL('../dist/', import.meta.url))
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webp': 'image/webp', '.woff2': 'font/woff2' }
 const server = createServer(async (q, r) => {
   const path = normalize(decodeURIComponent(new URL(q.url, 'http://x').pathname))
   try {
-    const body = await readFile(join(root, path.endsWith('/') ? path + 'index.html' : path))
+    const body = await readFile(join(root, path.endsWith(sep) ? path + 'index.html' : path))
     r.writeHead(200, { 'content-type': types[extname(path) || '.html'] || 'application/octet-stream' }).end(body)
   } catch {
     r.writeHead(404).end()
@@ -26,7 +28,7 @@ const server = createServer(async (q, r) => {
 })
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] })
-const view = { width: 390, height: 844 }, scale = 2
+const view = effects ? { width: 844, height: 390 } : { width: 390, height: 844 }, scale = 2
 
 // Runs in the page before the game: counts what goes through WebGL.
 function spy() {
@@ -76,6 +78,12 @@ for (const tier of tiers) {
   const t = Date.now()
   await page.goto(`http://127.0.0.1:${server.address().port}/?still&graphics=${tier}`)
   await page.waitForFunction(() => window.lauftal || document.body.classList.contains('failed'), null, { timeout: 90000 })
+  if (effects) {
+    const { measureLow } = await import('./low-probe.mjs')
+    result.tiers[tier] = await measureLow(page)
+    await page.context().close()
+    continue
+  }
   const out = (result.tiers[tier] = { ready: Date.now() - t, places: {} })
   out.start = await page.evaluate(() => ({ ...lauftal.stage.renderer.info.memory, programs: gpu.programs, drawn: lauftal.stage.drawn, mb: Object.fromEntries(Object.entries(gpu.memory).map(([k, v]) => [k, +(v / 2 ** 20).toFixed(1)])) }))
   // From here on only the counting matters, so nothing is really drawn.

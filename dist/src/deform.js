@@ -5,6 +5,7 @@ import * as T from 'three'
 import { SNOW_DATA } from './terrain.js'
 import { paste } from './light.js'
 import { min, max, floor } from './math.js'
+import { Settling, REACH, FALL, LOOSE } from './settling.js'
 
 const LIMIT = 400
 class Map2 {
@@ -83,19 +84,29 @@ class Map2 {
     }
     this.target.scissorTest = true
     const dx = cx - this.x, dz = cz - this.z, h = S / 2
-    if (this.x === null || Math.abs(dx) >= S || Math.abs(dz) >= S) wipe(cx - h, cz - h, S, S)
-    else {
+    if (this.x === null || Math.abs(dx) >= S || Math.abs(dz) >= S) {
+      wipe(cx - h, cz - h, S, S)
+      if (this.settling) {
+        this.settling = new Settling()
+        // Queued stamps are drawn after the wipe, in the old coordinates.
+        for (let i = 0; i < this.count; i++) if (this.shape.getY(i) > 0.1) this.settling.full = true
+      }
+    } else {
       if (dx) wipe(dx > 0 ? this.x + h : cx - h, cz - h, Math.abs(dx), S)
       if (dz) wipe(cx - h, dz > 0 ? this.z + h : cz - h, S, Math.abs(dz))
     }
     this.target.scissorTest = false
     this.x = cx
     this.z = cz
+    this.settling?.centre(cx, cz, S)
   }
 
   add(ax, az, bx, bz, width, depth, heap, side, light) {
     const S = this.size, r = width * 2.6 + 0.12, h = S / 2 - r
     if (Math.abs(ax - this.x) > h || Math.abs(az - this.z) > h) return
+    // The stamp shader starts writing loose snow at 10 cm, even before a
+    // deeper groove starts the settling clock.
+    if (this.settling && depth > 0.1) this.settling.mark(ax, az, bx, bz, r, this)
     const ox = floor(min(ax, bx) / S) * S, oz = floor(min(az, bz) / S) * S
     // Near a border of the map, the other side gets a copy.
     const xs = [0], zs = [0]
@@ -130,13 +141,14 @@ class Map2 {
 
 // Loose powder can't stand up in walls. Behind the skier the sides slide in and the trench closes until
 // little more than a dimpled line is left. Only a patch round and behind them is worked on: copied out, settled, and put back.
-const PATCH = 26, REACH = 0.0625
+const PATCH = 26
 class Slump {
   constructor(map) {
     this.map = map
     const n = Math.round((PATCH / map.size) * map.pixels)
     this.pixels = n
     this.target = new T.WebGLRenderTarget(n, n, { type: T.HalfFloatType, depthBuffer: false, minFilter: T.NearestFilter, magFilter: T.NearestFilter })
+    this.target.scissorTest = !!map.settling
     this.at = { value: new T.Vector2() } // south-west corner of the patch in the map, 0..1
     const flat = { depthTest: false, depthWrite: false, blending: T.NoBlending, side: T.DoubleSide }, plane = new T.PlaneGeometry(2, 2)
     this.settle = new T.Mesh(plane, new T.ShaderMaterial({
@@ -151,7 +163,7 @@ class Slump {
           vec2 q = uAt + vUv * uPart; vec4 c = texture2D(uMap, q);
           vec4 a = texture2D(uMap, q + vec2(uStep, 0.0)), b = texture2D(uMap, q - vec2(uStep, 0.0)), d = texture2D(uMap, q + vec2(0.0, uStep)), e = texture2D(uMap, q - vec2(0.0, uStep));
           float loose = max(c.a, max(max(a.a, b.a), max(d.a, e.a)));
-          if (loose < 0.02) { gl_FragColor = c; return; }
+          if (loose < ${LOOSE}) { gl_FragColor = c; return; }
           // What stands steeper than snow can hold runs down to its neighbour.
           vec4 over = vec4(a.r, b.r, d.r, e.r) - c.r; const float HOLD = ${(0.55 * REACH).toFixed(5)};
           float move = dot(sign(over) * max(abs(over) - HOLD, 0.0), vec4(1.0));
@@ -162,31 +174,32 @@ class Slump {
           float rest = 0.015 + 0.1 * lump * lump + 0.3 * (1.0 - min(1.0, loose * 1.25));
           r -= max(0.0, r - rest) * (1.0 - exp(-uTime * (2.2 + 8.0 * lump))) * loose;
           float g = mix(c.g, (a.g + b.g + d.g + e.g) * 0.25, 0.14 * loose) * (1.0 - 0.35 * uTime * loose);
-          gl_FragColor = vec4(max(r, 0.0), g, mix(c.b, (a.b + b.b + d.b + e.b) * 0.25, 0.1 * loose), max(c.a, loose * 0.96 * step(0.02, move + r)));
+          gl_FragColor = vec4(max(r, 0.0), g, mix(c.b, (a.b + b.b + d.b + e.b) * 0.25, 0.1 * loose), max(c.a, loose * ${FALL} * step(0.02, move + r)));
         }`,
     }))
     this.settle.frustumCulled = false
     this.due = 0
   }
   // Put the patch back. Where it hangs over a border of the map, it comes in again on the other side.
-  #back() {
-    const { map, pixels: n, target } = this, P = map.pixels, x = Math.round(this.at.value.x * P), y = Math.round(this.at.value.y * P), w = min(n, P - x), h = min(n, P - y)
-    for (const [x1, wide, x0] of [[x, w, 0], [0, n - w, w]])
-      for (const [y1, high, y0] of [[y, h, 0], [0, n - h, h]]) if (wide > 0 && high > 0) paste(map.renderer, target, map.target, x1, y1, wide, high, x0, y0)
+  #back(left, bottom) {
+    const { map, target } = this, P = map.pixels, box = target.scissor
+    const x = (left + box.x) % P, y = (bottom + box.y) % P, w = min(box.z, P - x), h = min(box.w, P - y)
+    for (const [x1, wide, x0] of [[x, w, box.x], [0, box.z - w, box.x + w]])
+      for (const [y1, high, y0] of [[y, h, box.y], [0, box.w - h, box.y + h]]) if (wide > 0 && high > 0) paste(map.renderer, target, map.target, x1, y1, wide, high, x0, y0)
   }
   run(x, z, dt) {
-    const { map } = this, P = map.pixels, r = map.renderer, whole = (v) => {
-      const k = Math.round(((v - PATCH / 2) / map.size) * P)
-      return (((k % P) + P) % P) / P
-    }
-    this.at.value.set(whole(x), whole(z))
+    const { map } = this, P = map.pixels, r = map.renderer, scale = P / map.size
+    const a = Math.round((x - PATCH / 2) * scale), b = Math.round((z - PATCH / 2) * scale)
+    const left = ((a % P) + P) % P, bottom = ((b % P) + P) % P
+    this.at.value.set(left / P, bottom / P)
     // The same speed at any frame rate.
     this.due = min(this.due + dt * 60, 2.5)
     this.settle.material.uniforms.uTime.value = 1 / 60
     for (; this.due >= 1; this.due--) {
+      if (map.settling && !map.settling.bounds(a, b, this.pixels, scale, this.target.scissor)) continue
       r.setRenderTarget(this.target)
       r.render(this.settle, map.camera)
-      this.#back()
+      this.#back(left, bottom)
     }
   }
 }
@@ -199,6 +212,7 @@ export class Deform {
     SNOW_DATA.uFarDig.value = this.far.target.texture
     this.fallen = 0
     this.old = this.turn = 0
+    if (quality.lite) this.near.settling = new Settling()
     this.slump = new Slump(this.near)
     this.loose = 0 // seconds of settling still to do
   }
