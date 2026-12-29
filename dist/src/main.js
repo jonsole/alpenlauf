@@ -29,9 +29,47 @@ import { clamp, mix, smooth, turnTo, hypot, minutes, sin, cos, atan2, abs, min, 
 
 const $ = (id) => document.getElementById(id)
 const TIERS = {
-  low: { lite: true, shadow: 1024, close: [512, 26], ratio: 1.5, pixels: 0.8e6, first: 5.5e5, least: 3e5, samples: 0, panorama: [768, 512], grid: 64, cell: 0.155, levels: 12, woods: [700, 1300], dig: 1024, trees: [19, 45, 440, 1400], powder: 2200, drift: 34, flakes: 5000, crowd: 60 },
-  medium: { shadow: 2048, close: [2048, 42], ratio: 1.5, pixels: 2.1e6, first: 2.1e6, least: 4.5e5, samples: 2, grid: 160, cell: 0.14, levels: 11, woods: [1100, 2000], dig: 2048, trees: [52, 140, 1300, 3000], powder: 3800, drift: 60, flakes: 11000, crowd: 110 },
-  high: { casts: 'full', shadow: 2048, close: [2048, 42], ratio: 2, pixels: 4.2e6, first: 4.2e6, least: 9e5, samples: 4, grid: 192, cell: 0.12, levels: 11, woods: [1500, 2600], dig: 2048, trees: [66, 180, 2000, 4500], powder: 5000, drift: 90, flakes: 20000, crowd: 160 },
+  low: { lite: true, ao: false, refl: false, vol: false, shadow: 1024, close: [512, 26], ratio: 1.5, pixels: 0.8e6, first: 5.5e5, least: 3e5, samples: 0, panorama: [768, 512], grid: 64, cell: 0.155, levels: 12, woods: [700, 1300], dig: 1024, trees: [19, 45, 440, 1400], powder: 2200, drift: 34, flakes: 5000, crowd: 60 },
+  medium: { ao: true, refl: true, vol: true, shadow: 2048, close: [2048, 42], ratio: 1.5, pixels: 2.1e6, first: 2.1e6, least: 4.5e5, samples: 2, grid: 160, cell: 0.14, levels: 11, woods: [1100, 2000], dig: 2048, trees: [52, 140, 1300, 3000], powder: 3800, drift: 60, flakes: 11000, crowd: 110 },
+  high: { casts: 'full', ao: true, refl: true, vol: true, shadow: 2048, close: [2048, 42], ratio: 2, pixels: 4.2e6, first: 4.2e6, least: 9e5, samples: 4, grid: 192, cell: 0.12, levels: 11, woods: [1500, 2600], dig: 2048, trees: [66, 180, 2000, 4500], powder: 5000, drift: 90, flakes: 20000, crowd: 160 },
+}
+
+// Each part of a tier can also be picked on its own, over the tier.
+const PARTS = {
+  sharp: ['ratio', 'pixels', 'first', 'least'],
+  shadows: ['shadow', 'close', 'casts'],
+  smooth: ['samples'],
+  terrain: ['grid', 'cell', 'levels'],
+  trees: ['woods', 'trees', 'crowd'],
+  snow: ['powder', 'drift', 'flakes'],
+  ao: ['ao'],
+  refl: ['refl'],
+  vol: ['vol'],
+}
+const SETTINGS = [
+  { key: 'sharp', name: 'Sharpness' },
+  { key: 'shadows', name: 'Shadows' },
+  { key: 'smooth', name: 'Smooth edges' },
+  { key: 'terrain', name: 'Ground detail' },
+  { key: 'trees', name: 'Trees and people' },
+  { key: 'snow', name: 'Snow and spray' },
+  { key: 'ao', name: 'Contact shadows', off: true },
+  { key: 'refl', name: 'Reflections', off: true },
+  { key: 'vol', name: 'Light in the air', off: true },
+]
+// On and off for the effects, three steps for everything else.
+const LEVELS = (s) => (s.off ? [['low', 'Off'], ['high', 'On']] : [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']])
+// The tier, with the player's own choices laid over it. A choice counts only where it exists.
+function withChoices(q, gfx = {}) {
+  for (const [name, keys] of Object.entries(PARTS)) {
+    const choice = gfx[name]
+    if (!Object.hasOwn(TIERS, choice)) continue
+    for (const k of keys) {
+      if (TIERS[choice][k] === undefined) delete q[k]
+      else q[k] = TIERS[choice][k]
+    }
+  }
+  return q
 }
 
 // ---- What is kept between visits ----
@@ -97,9 +135,11 @@ async function start() {
     document.fonts.load('italic 800 20px Peak').catch(() => {}),
   ])
   await wait(0.4, 'Planting the forest')
-  const quality = { ...TIERS[tier], most: TIERS[tier].pixels }
+  const quality = withChoices({ ...TIERS[tier] }, saved.gfx)
+  quality.most = quality.pixels
   // Phones and tablets have less memory to spare, and pixels too small for smoothed edges to matter.
-  if (touch) Object.assign(quality, { dig: 1024, samples: min(quality.samples, tier === 'high' ? 2 : 0) })
+  // The player's own choice counts here too, up to 2 samples: more is too costly on a phone.
+  if (touch) Object.assign(quality, { dig: 1024, samples: min(quality.samples, 2) })
   const stage = new Stage($('view'), quality), fixtures = new Fixtures(new Ridges(world), quality.lite ? EDGE : 0, quality.lite ? 2.5 : 1.5), terrain = new Terrain(world, stage, fixtures), deform = new Deform(stage.renderer, quality)
   const weather = new Weather(stage, terrain)
   await wait(0.55, 'Starting the lifts')
@@ -397,7 +437,17 @@ async function start() {
     $('spare').setAttribute('aria-pressed', saved.spare)
     if (paused) report()
     $('viewname').textContent = { chase: 'Behind', wide: 'Wide', helmet: 'Helmet' }[eye.view]
-    for (const b of document.querySelectorAll('.tiers button')) b.setAttribute('aria-pressed', b.dataset.tier === tier)
+    const custom = Object.keys(saved.gfx || {}).length > 0
+    for (const b of document.querySelectorAll('.tiers button')) {
+      const group = b.closest('[data-gfx]')
+      if (!group) b.setAttribute('aria-pressed', !custom && b.dataset.tier === tier)
+      else {
+        const s = SETTINGS.find((q) => q.key === group.dataset.gfx)
+        // An effect that is on or off has no medium step to show.
+        const now = (saved.gfx || {})[s.key] || (s.off ? (quality[s.key] ? 'high' : 'low') : tier)
+        b.setAttribute('aria-pressed', now === b.dataset.level)
+      }
+    }
     $('outfit').textContent = OUTFITS[saved.outfit].name
     for (const b of document.querySelectorAll('#peaks button')) b.setAttribute('aria-pressed', b.dataset.id === peak.id)
   }
@@ -704,15 +754,43 @@ async function start() {
   $('restart').onclick = again
   $('gone').addEventListener('cancel', (e) => e.preventDefault())
   // The other pictures need other models and maps, so the game starts again, right where you were.
-  for (const b of document.querySelectorAll('.tiers button')) b.addEventListener('click', () => {
+  for (const b of document.querySelectorAll('.tiers button')) if (b.dataset.tier) b.addEventListener('click', () => {
     if (b.dataset.tier === tier || blackout) return
     saved.tier = b.dataset.tier
+    saved.gfx = {}
     const kept = save()
     const url = new URL(location.href)
     // Where nothing can be stored, the address has to say it.
     if (kept) url.searchParams.delete('graphics')
     else url.searchParams.set('graphics', b.dataset.tier)
     leave(whereabouts(`Graphics: ${b.dataset.tier}`), url)
+  })
+  // Every graphics setting can be picked on its own, on top of the tier.
+  const gfxBox = $('gfx')
+  for (const s of SETTINGS) {
+    const row = document.createElement('div'), label = document.createElement('span'), group = document.createElement('div')
+    label.textContent = s.name
+    group.className = 'tiers'
+    group.dataset.gfx = s.key
+    group.setAttribute('role', 'group')
+    group.setAttribute('aria-label', s.name)
+    for (const [level, word] of LEVELS(s)) {
+      const b = document.createElement('button')
+      b.textContent = word
+      b.dataset.level = level
+      group.append(b)
+    }
+    row.append(label, group)
+    gfxBox.append(row)
+  }
+  gfxBox.addEventListener('click', (e) => {
+    const b = e.target.closest('button'), s = b && SETTINGS.find((q) => q.key === b.parentElement.dataset.gfx)
+    if (!s || blackout || b.getAttribute('aria-pressed') === 'true') return
+    sound.wake()
+    sound.click()
+    saved.gfx = { ...(saved.gfx || {}), [s.key]: b.dataset.level }
+    save()
+    leave(whereabouts(`Graphics: ${s.name} ${b.textContent}`))
   })
   opens('pausebtn', 'pause')
   opens('mapbtn', 'map')

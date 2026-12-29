@@ -1,6 +1,6 @@
 // What is kept between visits. The stored text may come from an older version, or be damaged, so
 // every field is checked by itself: a bad one goes back to its default and the rest is kept.
-const FRESH = { best: {}, bells: [], trails: [], links: [], score: 0, top: 0, down: 0, view: 'chase', time: 'morning', weather: '', sound: true, meter: false, spare: false, tier: '', outfit: 'classic' }
+const FRESH = { best: {}, bells: [], trails: [], links: [], score: 0, top: 0, down: 0, view: 'chase', time: 'morning', weather: '', sound: true, meter: false, spare: false, tier: '', gfx: {}, outfit: 'classic' }
 
 const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const amount = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0
@@ -48,6 +48,8 @@ export function readSave(text, choices) {
     sound: yes,
     meter: yes,
     spare: yes,
+    // Graphics settings picked one by one. Which ones exist is for the game to say.
+    gfx: (v) => (plain(v) ? Object.fromEntries(Object.entries(v).filter(([, c]) => typeof c === 'string')) : undefined),
   }
   for (const [k, names] of Object.entries(choices)) checks[k] = (v) => (names.includes(v) ? v : undefined)
   for (const [k, check] of Object.entries(checks)) out[k] = check(from[k]) ?? out[k]

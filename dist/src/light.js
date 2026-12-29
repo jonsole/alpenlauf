@@ -1,5 +1,6 @@
 // The light everything shares: sun, blue skylight, haze, shadows and the way snow scatters light.
 import * as T from 'three'
+import { PostFx } from './postfx.js'
 
 const v3 = () => ({ value: new T.Vector3() })
 // Every material points at these same objects, so changing one changes the whole scene.
@@ -316,6 +317,7 @@ export class Stage {
     this.casting = []
     this.before = []
     this.farAt = new T.Vector3(1e9, 0, 0)
+    this.postfx = new PostFx(quality)
     this.#post()
   }
 
@@ -451,6 +453,11 @@ export class Stage {
     for (const t of [this.main, this.shaft, ...(this.chain || [])]) t?.dispose()
     const W = Math.round(w * ratio), H = Math.round(h * ratio), half = { type: T.HalfFloatType, depthBuffer: false }
     this.main = new T.WebGLRenderTarget(W, H, { type: T.HalfFloatType, samples: q.samples })
+    // The effects read the depth of the picture, so it has to be kept.
+    if (this.postfx.on) {
+      this.main.depthTexture = new T.DepthTexture(W, H, T.UnsignedIntType)
+      this.postfx.setSize(W, H)
+    } else this.postfx.dispose()
     // The glow starts from a picture half the size, or a quarter where every pixel counts.
     const from = q.lite ? 2 : 1
     this.chain = Array.from({ length: q.lite ? 3 : 6 }, (_, i) => new T.WebGLRenderTarget(Math.max(2, W >> (i + from)), Math.max(2, H >> (i + from)), half))
@@ -530,11 +537,11 @@ export class Stage {
     r.setRenderTarget(this.main)
     r.clear()
     this.render(this.lists[0], cam)
-    if (!this.quality.samples) forgetDepth(r) // three.js does it itself for smoothed pictures
+    if (!this.quality.samples && !this.postfx.on) forgetDepth(r) // three.js does it itself for smoothed pictures
     const sun = _a.copy(U.uSunDir.value).multiplyScalar(1000).add(cam.position).project(cam), facing = cam.getWorldDirection(_b).dot(U.uSunDir.value)
     const s = this.scenePass
     s.uSun.value.set(sun.x * 0.5 + 0.5, sun.y * 0.5 + 0.5, Math.max(0, Math.min(1, facing * 2 - 0.5)) * (1 - U.uCloud.value))
-    s.tScene.value = this.main.texture
+    s.tScene.value = this.postfx.on && this.level < 2 ? this.postfx.run(r, this.main, cam) : this.main.texture
     s.uSpeed.value = speed
     if (this.level >= 2) {
       // Keep the same final shader and never sample a previous frame's glow.
