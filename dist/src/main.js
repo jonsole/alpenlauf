@@ -456,6 +456,8 @@ async function start() {
     pause(opener = document.activeElement) {
       if (mapOpen) return act.map()
       if (mode === 'lobby') return
+      // Leaving the pause screen is when the settings you picked take effect.
+      if (paused && changed) return applyGfx()
       paused = !paused
       if (paused) pauseOpener = opener
       input.clear()
@@ -655,6 +657,7 @@ async function start() {
     eye.cut()
     refresh()
     focus($('go'))
+    applyGfx()
   }))
   click('when', act.time)
   click('when2', act.time)
@@ -783,14 +786,23 @@ async function start() {
     row.append(label, group)
     gfxBox.append(row)
   }
+  // A setting is kept at once, but the game starts again only when the pause screen closes,
+  // so the settings you picked cost one start between them, not one each.
+  let changed = false
+  const applyGfx = () => {
+    if (!changed || blackout) return
+    changed = false
+    leave(whereabouts('Graphics: your own settings'))
+  }
   gfxBox.addEventListener('click', (e) => {
     const b = e.target.closest('button'), s = b && SETTINGS.find((q) => q.key === b.parentElement.dataset.gfx)
     if (!s || blackout || b.getAttribute('aria-pressed') === 'true') return
     sound.wake()
     sound.click()
     saved.gfx = { ...(saved.gfx || {}), [s.key]: b.dataset.level }
+    changed = true
     save()
-    leave(whereabouts(`Graphics: ${s.name} ${b.textContent}`))
+    refresh()
   })
   opens('pausebtn', 'pause')
   opens('mapbtn', 'map')
