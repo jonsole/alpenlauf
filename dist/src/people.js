@@ -37,8 +37,7 @@ export class Skier {
     const n = 7, g = new T.BufferGeometry(), index = []
     g.setAttribute('position', new T.BufferAttribute(new Float32Array(n * 2 * 3), 3))
     g.setAttribute('normal', new T.BufferAttribute(new Float32Array(n * 2 * 3).fill(0).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3))
-    g.setAttribute('color', new T.BufferAttribute(new Float32Array(n * 2 * 3), 3))
-    g.setAttribute('aKind', new T.BufferAttribute(new Float32Array(n * 2), 1))
+    g.setAttribute('aPaint', new T.BufferAttribute(new Float32Array(n * 2 * 4), 4))
     for (let i = 1; i < n; i++) index.push(i * 2 - 2, i * 2 - 1, i * 2, i * 2, i * 2 - 1, i * 2 + 1)
     g.setIndex(index)
     this.scarf = new T.Mesh(g, solidMaterial({ cap: 0, double: true }))
@@ -60,12 +59,12 @@ export class Skier {
       const d = b.clone().sub(a)
       b.copy(a).addScaledVector(d.normalize(), 0.12)
     }
-    const pos = this.scarf.geometry.attributes.position, col = this.scarf.geometry.attributes.color, c = this.scarf.material.uniforms.uColour.value
+    const pos = this.scarf.geometry.attributes.position, col = this.scarf.geometry.attributes.aPaint, c = this.scarf.material.uniforms.uColour.value
     for (let i = 0; i < P.length; i++) {
       const w = 0.055 - i * 0.003, a = P[max(0, i - 1)], b = P[min(P.length - 1, i + 1)], sx = -(b.z - a.z), sz = b.x - a.x, l = hypot(sx, sz) || 1, k = i % 2 ? 0.82 : 1
       for (const [j, s] of [[0, 1], [1, -1]]) {
         pos.setXYZ(i * 2 + j, P[i].x + (sx / l) * w * s, P[i].y + 0.03 * s, P[i].z + (sz / l) * w * s)
-        col.setXYZ(i * 2 + j, c.r * k, c.g * k, c.b * k)
+        col.setXYZ(i * 2 + j, ...[c.r, c.g, c.b].map((v) => Math.sqrt(v * k)))
       }
     }
     pos.needsUpdate = col.needsUpdate = true
@@ -82,6 +81,12 @@ export class Skier {
 
 // ---- Everyone else (from RC Flight Sim, src/world/skiers.js). White takes the jacket's colour. ----
 const jacket = '#ffffff', trousers = '#191d24', boots = '#2c2f33', skin = '#8a6048'
+// The same from so far off that only its colours show.
+function distant() {
+  const s = new Solids()
+  s.box(0, 0.05, 0.1, 0.32, 0.05, 1.6, '#3b6ea8').box(0, 0.5, 0.04, 0.3, 0.76, 0.2, trousers, [0.08, 0, 0]).box(0, 1.12, 0.02, 0.38, 0.58, 0.28, jacket, [0.2, 0, 0]).box(0, 1.58, 0.18, 0.23, 0.27, 0.24, '#22262b')
+  return s.geometry()
+}
 function standing() {
   const s = new Solids()
   for (const x of [-0.13, 0.13]) {
@@ -108,6 +113,9 @@ export function seatedSkier() {
 }
 
 // Skiers coming down the pistes in linked turns. They leave tracks too.
+// Skiers too far off to be drawn are only moved this often (s), taking turns.
+const FAR_STEP = 0.25
+const FEW = 60 // m, from here on they are drawn in a few boxes
 export class Crowd {
   constructor(world, stage, count) {
     this.world = world
@@ -115,16 +123,21 @@ export class Crowd {
     this.list = []
     for (let k = 0; k < count; k++) {
       const run = runs[k % runs.length], quick = run.colour === 'black' ? 3 : 0
-      this.list.push({ run, d: rnd() * run.length, speed: 6 + quick + rnd() * 7, wave: 26 + rnd() * 26, swing: 0.25 + rnd() * 0.4, off: (rnd() - 0.5) * 0.5, x: 0, z: 0 })
+      this.list.push({ run, d: rnd() * run.length, wait: (k / count) * FAR_STEP, speed: 6 + quick + rnd() * 7, wave: 26 + rnd() * 26, swing: 0.25 + rnd() * 0.4, off: (rnd() - 0.5) * 0.5, x: 0, z: 0 })
     }
     const g = standing(), tint = new Float32Array(count * 3), c = new T.Color()
     for (let i = 0; i < count; i++) c.setHSL(rnd(), 0.7, 0.36 + rnd() * 0.26).toArray(tint, i * 3)
     this.colours = tint
-    this.tint = new T.InstancedBufferAttribute(new Float32Array(count * 3), 3)
-    g.setAttribute('iTint', this.tint)
-    this.mesh = new T.InstancedMesh(g, solidMaterial({ tinted: true, cap: 0.3 }), count)
-    this.mesh.frustumCulled = false
-    stage.scene.add(stage.cast(this.mesh, depthMaterial(), null))
+    // Close by, and beyond FEW metres.
+    const material = solidMaterial({ tinted: true, cap: 0.3 })
+    this.sets = [g, distant()].map((g) => {
+      const tint = new T.InstancedBufferAttribute(new Float32Array(count * 3), 3), mesh = new T.InstancedMesh(g, material, count)
+      g.setAttribute('iTint', tint)
+      mesh.frustumCulled = false
+      stage.scene.add(mesh)
+      return { mesh, tint, n: 0 }
+    })
+    stage.cast(this.sets[0].mesh, depthMaterial(), null)
     this.o = new T.Object3D()
     this.o.rotation.order = 'YXZ'
   }
@@ -133,13 +146,15 @@ export class Crowd {
     return [p.x + (-p.dz / l) * a, p.z + (p.dx / l) * a]
   }
   update(dt, eye, deform, frustum) {
-    let n = 0
-    const { o, world } = this, ball = (this.ball ||= new T.Sphere(new T.Vector3(), 4))
-    for (const [i, q] of this.list.entries()) {
+    const { o, world, sets } = this, ball = (this.ball ||= new T.Sphere(new T.Vector3(), 4))
+    for (let i = 0; i < this.list.length; i++) {
+      const q = this.list[i]
       q.d += q.speed * dt
-      if (q.d > q.run.length) q.d = 0
-      const near = abs(q.x - eye.x) + abs(q.z - eye.z) < 900 || q.x === 0
-      if (!near && Math.random() < 0.93) continue
+      if (q.d > q.run.length) q.d %= q.run.length
+      const near = hypot(q.x - eye.x, q.z - eye.z) < 720 || q.x === 0
+      q.wait -= dt
+      if (!near && q.wait > 0) continue
+      q.wait = FAR_STEP
       const [x, z] = this.#place(q, q.d), was = q.x ? [q.x, q.z] : null
       q.x = x
       q.z = z
@@ -154,16 +169,24 @@ export class Crowd {
       ball.center.copy(o.position)
       if (dist < 45 || frustum.intersectsSphere(ball)) {
         o.updateMatrix()
-        this.mesh.setMatrixAt(n, o.matrix)
-        this.tint.setXYZ(n++, this.colours[i * 3], this.colours[i * 3 + 1], this.colours[i * 3 + 2])
+        const s = sets[dist < FEW ? 0 : 1]
+        s.mesh.setMatrixAt(s.n, o.matrix)
+        s.tint.setXYZ(s.n++, this.colours[i * 3], this.colours[i * 3 + 1], this.colours[i * 3 + 2])
       }
-      if (was && dist < 240 && hypot(was[0] - x, was[1] - z) < 6) {
+      if (dt > 0 && was && dist < 240 && hypot(was[0] - x, was[1] - z) < 6) {
         const rx = cos(yaw) * 0.14, rz = -sin(yaw) * 0.14
         for (const s of [-1, 1]) deform.groove(was[0] + rx * s, was[1] + rz * s, x + rx * s, z + rz * s, 0.05, 0.035, 0.02, 0)
       }
     }
-    this.mesh.count = n
-    this.mesh.visible = n > 0
-    this.mesh.instanceMatrix.needsUpdate = this.tint.needsUpdate = true
+    for (const s of sets) {
+      s.mesh.visible = s.n > 0
+      if (s.n) for (const a of [s.mesh.instanceMatrix, s.tint]) {
+        a.clearUpdateRanges()
+        a.addUpdateRange(0, s.n * a.itemSize)
+        a.needsUpdate = true
+      }
+      s.mesh.count = s.n
+      s.n = 0
+    }
   }
 }

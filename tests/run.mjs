@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { loadWorld, HOME, SNOW } from '../dist/src/world.js'
 import { spawn, step, FIXED } from '../dist/src/sim.js'
-import { hypot, atan2, turnTo, clamp, PI } from '../dist/src/math.js'
+import { hypot, atan2, turnTo, clamp, minutes, PI } from '../dist/src/math.js'
+import { loopPoint, liftLines, carrierAt, whenAt } from '../dist/src/lift-lines.js'
 
 const world = await loadWorld(async (name) => {
   const b = await readFile(new URL('../dist/world/' + name, import.meta.url))
@@ -49,6 +50,44 @@ const skied = Promise.all(
 
 // The world.
 assert.equal(world.runs.length, 12)
+// Nowhere is a trap: from the bottom of every half bowl you get out under your own steam.
+{
+  const bowls = world.shapes.filter((s) => s.kind === 'bowl')
+  assert.ok(bowls.length)
+  for (const b of bowls) {
+    let low = null
+    for (let u = -14; u <= 14; u++) for (let v = -14; v <= 14; v++) {
+      const x = b.x + u, z = b.z + v, y = world.height(x, z), rim = [0, 1, 2, 3, 4, 5, 6, 7].every((k) => world.height(x + 3 * Math.sin((k * PI) / 4), z + 3 * Math.cos((k * PI) / 4)) > y)
+      if (rim && (!low || y < low.y)) low = { x, y, z }
+    }
+    if (!low) continue
+    // Not over its steep wall, but every other way.
+    const ways = Array.from({ length: 12 }, (_, k) => {
+      const p = spawn(world, low.x, low.z, (k * PI) / 6)
+      for (let t = 0; t < 30; t += FIXED) step(p, { ...idle, tuck: 1 }, world, FIXED, () => {})
+      return hypot(p.x - low.x, p.z - low.z) > 25
+    })
+    assert.ok(ways.filter(Boolean).length >= 6, `ways out of the half bowl at ${low.x.toFixed()}, ${low.z.toFixed()}`)
+  }
+}
+// Landing on a rock or a roof: off it, but never with a leap. And whatever you do, the numbers hold.
+{
+  let seed = 7
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+  const on = [...world.rocks.slice(0, 40), ...world.solids.filter((s) => s.l > 3).slice(0, 40)]
+  for (const o of on) {
+    const p = spawn(world, o.x + 0.2, o.z + 0.2, random() * 6), keys = { ...idle }
+    p.vx = random() * 30 - 15
+    p.vz = random() * 30 - 15
+    for (let i = 0; i < 1200; i++) {
+      if (i % 60 === 0) Object.assign(keys, { steer: random() * 2 - 1, tuck: +(random() < 0.6), brake: +(random() < 0.1), jump: random() < 0.3, sharp: random() < 0.2 })
+      const { x, z } = p
+      step(p, keys, world, FIXED, () => {})
+      assert.ok(Number.isFinite(p.x + p.y + p.z + p.vx + p.vy + p.vz + p.yaw))
+      assert.ok(hypot(p.x - x, p.z - z) < 1.3, `a leap of ${hypot(p.x - x, p.z - z).toFixed(1)} m at ${x.toFixed()}, ${z.toFixed()}`)
+    }
+  }
+}
 for (const run of world.runs) {
   const end = run.pts.at(-1)
   assert.ok(hypot(end.x - HOME.x, end.z - HOME.z) < 20, run.name + ' ends in the village')
@@ -80,6 +119,17 @@ for (let i = 0; i < 9000; i++) {
 assert.deepEqual([...seen].sort(), Object.keys(SNOW).sort())
 assert.equal(world.bells.length, 24)
 assert.ok(world.crossings.length >= 6, 'runs cross each other')
+// Runs keep to hollows and slopes, not to ridges, and few places have a sharp drop beside them.
+for (const run of world.runs) {
+  let ridge = 0, sharp = 0, n = 0
+  for (let s = 40; s < run.length - 300; s += 16, n++) {
+    const q = world.onRun(run, s), w = world.onRun(run, s).w ?? run.pts.reduce((a, b) => (hypot(b.x - q.x, b.z - q.z) < hypot(a.x - q.x, a.z - q.z) ? b : a)).w
+    const l = hypot(q.dx, q.dz), beside = [1, -1].map((side) => world.ground(q.x - (q.dz / l) * side * (w + 25), q.z + (q.dx / l) * side * (w + 25)) - world.ground(q.x, q.z))
+    ridge += Math.max(...beside) < -6
+    sharp += Math.min(...beside) < -16
+  }
+  assert.ok(ridge / n < 0.2 && sharp / n < 0.25, `${run.name}: ${Math.round((100 * ridge) / n)}% along a ridge, ${Math.round((100 * sharp) / n)}% beside a sharp drop`)
+}
 for (const t of world.trails) {
   let woods = 0
   for (const q of t.pts) {
@@ -104,6 +154,49 @@ for (const line of world.lines) {
   for (const t of line.towers) if (!t.end && hypot(t.x, t.z) > 700) assert.ok(world.sample(world.edge, t.x, t.z) > 0, line.name + ' has a tower on a piste')
 }
 for (const line of world.lines) for (const t of line.towers) assert.ok(t.top > t.base + (line.drag ? 3 : 4))
+// Nothing on a rope goes through the snow, round the wheels either, and the stations stand level.
+for (const line of world.lines) {
+  const q = { set(x, y, z) { Object.assign(this, { x, y, z }) } }, drop = { gondola: 2.35, chair_lift: 3.4, button: 2.1 }[line.kind]
+  for (let d = 0; d < line.loop; d += 2) {
+    loopPoint(q, line, d)
+    assert.ok(q.y - drop > world.ground(q.x, q.z), `${line.name} is under the snow ${Math.round(d)} m along`)
+  }
+  for (const end of [0, 1]) for (const [a, b] of [[-6, 0], [6, 0], [0, -4], [0, 4]]) {
+    const t = line.towers.at(-end), y = world.ground(t.x + line.dx * a + line.dz * b, t.z + line.dz * a - line.dx * b)
+    assert.ok(Math.abs(y - t.base) < 3, `${line.name}: the ground at the ${end ? 'top' : 'bottom'} station is ${(y - t.base).toFixed(1)} m off`)
+  }
+}
+// Getting on and skipping ahead find the right moment, for every carrier and at any time.
+for (const line of world.lines) for (let k = 0; k < 40; k++) {
+  const i = k % line.count, from = k * 137.3, goal = line.length - (line.drag ? 40 : 110)
+  for (const [a, b] of [[9, 13], [goal, line.length - 5]]) {
+    const t = whenAt(line, from, i / line.count, a, b), d = carrierAt(line, t, i / line.count)
+    assert.ok(t >= from && t <= from + line.timing.period + 0.2 && d >= a && d < b, `${line.name}: carrier ${i} is at ${d.toFixed(1)} m`)
+  }
+}
+for (const [bad, says] of [[{ kind: 'rocket', path: [[0, 0], [0, 900]] }, /unknown kind/], [{ kind: 'gondola', path: [[0, 0]] }, /list of points/], [{ kind: 'gondola', path: [[0, 0], [NaN, 5]] }, /list of points/], [{ kind: 'button', path: [[5, 5], [5, 5]] }, /0 m apart/]]) assert.throws(() => liftLines([{ name: 'Test', ...bad }], () => 0), says)
+assert.deepEqual([59.94, 59.96, 119.97, 0, 61.2].map(minutes), ['0:59.9', '1:00.0', '2:00.0', '0:00.0', '1:01.2'])
+
+// Check both straight spans and the station turns that carry chairs around the wheels.
+const carrier = { set(x, y, z) { Object.assign(this, { x, y, z }); return this } }
+for (const line of world.lines) {
+  const clearance = () => carrier.y - world.height(carrier.x, carrier.z, carrier.y)
+  const steps = Math.ceil(line.loop / 0.5)
+  for (let i = 0; i < steps; i++) {
+    const s = line.loop * i / steps
+    const heading = loopPoint(carrier, line, s)
+    assert.ok(clearance() > 0, `${line.name} rope clears the snow at ${s.toFixed(1)} m`)
+    if (line.kind === 'chair_lift') {
+      const sin = Math.sin(heading), cos = Math.cos(heading)
+      for (const side of [-1, -0.5, 0, 0.5, 1]) {
+        const footX = carrier.x + side * cos + 0.56 * sin
+        const footZ = carrier.z - side * sin + 0.56 * cos
+        assert.ok(carrier.y - 3.79 > world.height(footX, footZ, carrier.y), `${line.name} footrests clear the snow at ${s.toFixed(1)} m`)
+      }
+    }
+  }
+  assert.ok(line.towers.every((t) => t.top - t.base < 100), `${line.name} has towers below 100 m`)
+}
 
 // Snow types feel different.
 const glide = (type) => {
@@ -134,7 +227,8 @@ assert.ok(feel.ice.slip > feel.corduroy.slip * 1.5)
     for (let t = 0; t < 8; t += FIXED) step(p, idle, w, FIXED, () => {})
     return p
   })
-  assert.ok(deep[1].sink > deep[0].sink * 2 && deep[0].speed > deep[1].speed)
+  // Even dense powder takes a deep track, light powder swallows you.
+  assert.ok(deep[0].sink > 0.2 && deep[1].sink > deep[0].sink * 1.4 && deep[0].speed > deep[1].speed)
 }
 
 // Jumps, spins and hard landings.
@@ -178,6 +272,21 @@ assert.ok(feel.ice.slip > feel.corduroy.slip * 1.5)
     for (let t = 0; t < 3.2 && !log.some((e) => /rail/.test(e) && e !== 'rail'); t += FIXED) step(q, { ...idle, steer: log.length ? 0 : clamp(turnTo(q.yaw, atan2(r.x0 + r.dx * 2 - q.x, -(r.z0 + r.dz * 2 - q.z))) * 3, -1, 1) }, world, FIXED, (e, d) => log.push(e === 'trick' ? d.name : e))
     assert.ok(log.includes('rail') && !log.includes('fall'), r.kind + ' can be ridden: ' + log.join(' '))
   }
+
+  // A slow entry loses speed on the first uphill section of a rainbow rail.
+  const r = world.rails.find(({ kind }) => kind === 'rainbow')
+  const q = spawn(world, r.x0, r.z0, atan2(r.dx, -r.dz))
+  q.y = r.y0
+  const entrySpeed = 2.05
+  q.rail = { r, s: 0, v: entrySpeed }
+  step(q, idle, world, FIXED, () => {})
+  assert.ok(q.vy > 0 && q.rail.v < entrySpeed)
+  let crest = 0
+  for (let t = 0; t < 1 && q.rail; t += FIXED) {
+    crest = Math.max(crest, q.y - r.y0)
+    step(q, idle, world, FIXED, () => {})
+  }
+  assert.ok(!q.rail && crest < 0.25, 'slow entry stalls before the crest')
 }
 // Trees stop you.
 {

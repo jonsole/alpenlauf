@@ -162,20 +162,28 @@ export class World {
     this.runAt = new Uint8Array(n)
     this.along = new Float32Array(n)
     this.trailEdge = new Float32Array(n).fill(40)
+    this.trailNear = new Map() // which pieces of trail pass within 10 m of each square of 16 m
     for (const t of this.trails)
       for (let i = 1; i < t.pts.length; i++) {
         const a = t.pts[i - 1], b = t.pts[i], dx = b.x - a.x, dz = b.z - a.z, l2 = dx * dx + dz * dz || 1
+        for (let u = floor((min(a.x, b.x) - 10) / 16); u <= (max(a.x, b.x) + 10) / 16; u++)
+          for (let v = floor((min(a.z, b.z) - 10) / 16); v <= (max(a.z, b.z) + 10) / 16; v++) {
+            const k = this.#square(u * 16, v * 16)
+            if (!this.trailNear.has(k)) this.trailNear.set(k, [])
+            this.trailNear.get(k).push([t, i])
+          }
         for (let j = floor((min(a.z, b.z) - 44 - Z0) / CELL); j <= (max(a.z, b.z) + 44 - Z0) / CELL; j++)
           for (let k = floor((min(a.x, b.x) - 44 - X0) / CELL); k <= (max(a.x, b.x) + 44 - X0) / CELL; k++) {
             const px = X0 + k * CELL - a.x, pz = Z0 + j * CELL - a.z, f = clamp((px * dx + pz * dz) / l2), q = j * GRID + k
             this.trailEdge[q] = min(this.trailEdge[q], hypot(px - f * dx, pz - f * dz) - a.w)
           }
       }
-    // The streets and the square of the village are trodden too.
+    // The streets and the square of the village are trodden too, and the snow in front of its chairlift.
+    const chairAt = this.lifts.find((l) => l.id === 'alm').path[0]
     for (let j = floor((-70 - Z0) / CELL); j <= (290 - Z0) / CELL; j++)
       for (let k = floor((-330 - X0) / CELL); k <= (420 - X0) / CELL; k++) {
         const x = X0 + k * CELL, z = Z0 + j * CELL, q = j * GRID + k
-        const street = abs(z - (72 + 10 * sin(x / 60))) - 5 + max(0, abs(x) - 250), lane = abs(x) - 5 + max(0, z - 210), square = hypot(x / 1.7, z - 24) - 38, chair = hypot(x - 210, z + 60) - 24
+        const street = abs(z - (72 + 10 * sin(x / 60))) - 5 + max(0, abs(x) - 250), lane = abs(x) - 5 + max(0, z - 210), square = hypot(x / 1.7, z - 24) - 38, chair = hypot(x - chairAt[0], z - chairAt[1]) - 24
         this.trailEdge[q] = min(this.trailEdge[q], street, lane, square, chair)
       }
     const reach = 64
@@ -283,6 +291,13 @@ export class World {
           add[j * n + i] += 0.95 * smooth(r, r - 9, d) * (0.45 + 0.55 * side) * smooth(1, 7, this.edge[j * n + i]) * smooth(-2, 6, this.trailEdge[j * n + i])
         }
     }
+    // The lift stations are kept clear.
+    for (const l of this.lifts)
+      for (const [x, z] of l.path) {
+        const i0 = Math.round((x - X0) / CELL), j0 = Math.round((z - Z0) / CELL)
+        for (let j = max(0, j0 - 5); j <= min(n - 1, j0 + 5); j++)
+          for (let i = max(0, i0 - 5); i <= min(n - 1, i0 + 5); i++) add[j * n + i] *= smooth(14, 36, hypot(X0 + i * CELL - x, Z0 + j * CELL - z))
+      }
     for (let k = 0; k < count; k++) base[k] += add[k]
   }
 
@@ -550,12 +565,42 @@ export class World {
   // a snowfall. The terrain shader does the same sum, so you can see it coming.
   softness(x, z) {
     const a = sin(x / 43 + 1.7 * sin(z / 67)) * sin(z / 49 + 1.9 * sin(x / 73)), b = sin(x / 15 + 1.3 * sin(z / 21)) * sin(z / 17 + 1.5 * sin(x / 23))
-    return clamp(0.5 + 0.5 * a + 0.16 * b + 0.22 * this.sample(this.forest, x, z) - 0.5 * this.sample(this.scour, x, z) - 0.6 * this.sample(this.slush, x, z) + 1.5 * this.fresh)
+    return clamp(0.43 + 0.68 * a + 0.16 * b + 0.22 * this.sample(this.forest, x, z) - 0.5 * this.sample(this.scour, x, z) - 0.6 * this.sample(this.slush, x, z) + 1.5 * this.fresh)
+  }
+  // The nearest point on a run or trail: how far along it is, and how far outside its edge you are.
+  beside(path, x, z, from = 1, to = path.pts.length - 1) {
+    let s = 0, w = 0, near = Infinity
+    for (let i = from; i <= to; i++) {
+      const a = path.pts[i - 1], b = path.pts[i], dx = b.x - a.x, dz = b.z - a.z
+      const t = clamp(((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz || 1)), d = hypot(x - a.x - dx * t, z - a.z - dz * t)
+      if (d < near) [near, s, w] = [d, mix(a.s, b.s, t), mix(a.w, b.w, t)]
+    }
+    return { s, edge: near - w }
+  }
+  // The trail nearest to you, not just any that is close, and how far along it you are.
+  #trailAt(x, z) {
+    let trail, trailAlong = 0, best = 5
+    for (const [t, i] of this.trailNear.get(this.#square(x, z)) || []) {
+      const q = this.beside(t, x, z, i, i)
+      if (q.edge < best) [trail, trailAlong, best] = [t, q.s, q.edge]
+    }
+    return { trail, trailAlong }
+  }
+  #square(x, z) {
+    return floor(x / 16) * 4096 + floor(z / 16)
+  }
+  #bridgeAt(x, z) {
+    return (this.bridges || []).find((b) => abs((x - b.x) * b.dx + (z - b.z) * b.dz) <= b.reach && abs((x - b.x) * b.dz - (z - b.z) * b.dx) <= b.half + 0.4)
   }
   // The snow underfoot: its main type, and how deep a ski sinks (0..1).
   surface(x, z, y) {
     const s = (layer) => this.sample(layer, x, z)
-    if (y !== undefined && this.deck(x, z, y)) return { type: 'corduroy', ...SNOW.corduroy, deep: 0, packed: 1, edge: -4, run: this.runs.find((r) => r.n === this.bridges[0].over) }
+    // At a bridge two pistes lie above each other: the height tells which one you are on.
+    const bridge = y === undefined ? null : this.#bridgeAt(x, z), high = bridge && this.deck(x, z, y)
+    if (high) {
+      const run = this.runs.find((r) => r.n === high.b.over)
+      return { type: 'corduroy', ...SNOW.corduroy, deep: 0, packed: 1, edge: -4, run, along: this.beside(run, x, z).s }
+    }
     const edge = s(this.edge), ice = s(this.ice), mogul = s(this.mogul), scour = s(this.scour), slush = s(this.slush), off = smooth(-0.5, 1.5, edge)
     const trail = smooth(3, -1, s(this.trailEdge)), packed = max(this.tracks.get(this.#cell(x, z)) || 0, trail * 0.75)
     const deep = off * clamp(s(this.drift) + 0.25) * (1 - scour) * (1 - 0.6 * packed)
@@ -564,8 +609,13 @@ export class World {
     else if (mogul > 0.4) type = 'mogul'
     else if (off > 0.5) type = scour > 0.5 ? 'crust' : slush > 0.75 ? 'slush' : 'powder'
     else if (slush > 0.62) type = 'slush'
-    const run = edge < 6 ? this.pistes[this.runAt[clamp(Math.round((z - Z0) / CELL), 0, GRID - 1) * GRID + clamp(Math.round((x - X0) / CELL), 0, GRID - 1)] - 1] : undefined
-    return { type, ...SNOW[type], deep: type === 'powder' ? max(0.12, deep) : 0, light: type === 'powder' ? this.softness(x, z) : 0, packed, edge, run, trail: trail > 0.5 ? this.trails.find((t) => t.pts.some((p) => abs(p.x - x) < 9 && abs(p.z - z) < 9)) : undefined }
+    const cell = clamp(Math.round((z - Z0) / CELL), 0, GRID - 1) * GRID + clamp(Math.round((x - X0) / CELL), 0, GRID - 1)
+    let run = edge < 6 ? this.pistes[this.runAt[cell] - 1] : undefined, along = this.along[cell]
+    if (bridge) {
+      const below = this.runs.find((r) => r.n === bridge.under), q = this.beside(below, x, z)
+      if (q.edge < 1.5) [run, along] = [below, q.s]
+    }
+    return { type, ...SNOW[type], deep: type === 'powder' ? max(0.12, deep) : 0, light: type === 'powder' ? this.softness(x, z) : 0, packed, edge, run, along, ...(trail > 0.5 && this.#trailAt(x, z)) }
   }
   #cell(x, z) {
     return floor((x - X0) / 1.5) * 8192 + floor((z - Z0) / 1.5)

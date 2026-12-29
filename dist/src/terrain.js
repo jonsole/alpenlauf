@@ -5,6 +5,8 @@ import * as T from 'three'
 import { U, COMMON, SHADOW, CRYSTALS, pass, screenMaterial } from './light.js'
 import { GRID, CELL, X0, Z0, SIZE, FAR_GRID, FAR_CELL, FAR0 } from './grid.js'
 import { N, STEP, MOGUL_K, MOGUL_H, WIND, sweep } from './world.js'
+import { Chunks, WIDE } from './chunks.js'
+import { EDGE, LIVE, FAR_OFF, BEYOND } from './backdrop.js'
 import { clamp, mix, smooth, min, max, hypot, abs, floor, random } from './math.js'
 
 const DATA = {
@@ -63,18 +65,19 @@ uniform vec2 uCentre;
 // Dug depth, thrown-up bank and scraping, from a map that wraps round as the player moves.
 vec3 digAt(vec2 local, vec2 world) {
   vec2 e = abs(world - uDigAt.xy);
-  return max(texture2D(uNearDig, local / 64.0).rgb, 0.0) * (1.0 - smoothstep(25.0, 30.0, max(e.x, e.y)));
+  return max(texture2D(uNearDig, local / 32.0).rgb, 0.0) * (1.0 - smoothstep(12.0, 14.5, max(e.x, e.y)));
 }
 float digHeight(vec3 d) { return d.g * (1.0 - clamp(d.r * 9.0, 0.0, 1.0)) - d.r; }
 `
 
 const VERTEX = COMMON + GROUND + DIG + /* glsl */ `
+varying vec2 vSoft;
 varying vec3 vPos;
 varying vec2 vLocal;
 varying vec2 vLift;
 #ifdef PATCH
 attribute vec2 aSlope;
-#else
+#elif !defined(CHUNK)
 attribute vec3 aLevel;
 uniform float uHalf;
 #endif
@@ -84,6 +87,8 @@ void main() {
     vLift = aSlope;
     vLocal = mod(p.xz, 64.0) + (p.xz - floor(p.xz / 64.0) * 64.0 - mod(p.xz, 64.0));
     vPos = p;
+  #elif defined(CHUNK)
+    vPos = position; vLift = vLocal = vec2(0.0);
   #else
     float cell = aLevel.x;
     vec2 ij = position.xy, w = aLevel.yz + ij * cell, off = abs(w - uCentre);
@@ -104,21 +109,31 @@ void main() {
     vLift = vec2(0.0);
     vPos = vec3(w.x, y, w.y);
   #endif
+  // Where the powder is light and where dense: it changes so slowly that the corners will do.
+  vSoft = vec2(0.43 + 0.68 * sin(vPos.x / 43.0 + 1.7 * sin(vPos.z / 67.0)) * sin(vPos.z / 49.0 + 1.9 * sin(vPos.x / 73.0)) + 0.16 * sin(vPos.x / 15.0 + 1.3 * sin(vPos.z / 21.0)) * sin(vPos.z / 17.0 + 1.5 * sin(vPos.x / 23.0)),
+    // ... and where the wind and the trees have left it uneven. Open slopes lie smooth, but for a patch here and there.
+    0.5 + 0.5 * sin(vPos.x / 61.0 + 2.1 * sin(vPos.z / 88.0)) * sin(vPos.z / 53.0 + 1.6 * sin(vPos.x / 97.0)));
   gl_Position = projectionMatrix * viewMatrix * vec4(vPos, 1.0);
 }`
 
 const FRAGMENT = COMMON + SHADOW + CRYSTALS + GROUND + DIG + /* glsl */ `
+varying vec2 vSoft;
 varying vec3 vPos;
 varying vec2 vLocal;
 varying vec2 vLift;
 uniform sampler2D uRelief, uRock;
 uniform float uSpin;
+#ifdef CHUNK
+uniform float uInner;
+#endif
 #ifdef LITE
 #define GRAINS 90.0
-#define TRACKS 160.0
+#define SUNSTEPS 4
+#define TRACKS 135.0
 #define BLOWN 700.0
 #else
 #define GRAINS 250.0
+#define SUNSTEPS 5
 #define TRACKS 250.0
 #define BLOWN 1500.0
 #endif
@@ -144,6 +159,11 @@ vec4 rockAt(vec3 p, vec3 n) {
   return c;
 }
 void main() {
+  #if defined(CHUNK) && !defined(PANO)
+    // Closer than this the fine ground is drawn, and beyond EDGE the panorama.
+    vec2 from = vPos.xz - uCentre;
+    if (max(abs(from.x), abs(from.y)) < uInner || dot(from, from) > ${(EDGE * EDGE).toFixed(1)}) discard;
+  #endif
   vec2 p = vPos.xz;
   vec3 toEye = cameraPosition - vPos;
   float dist = length(toEye), px = dist * uPixel;
@@ -168,19 +188,20 @@ void main() {
     vec3 d = digAt(vLocal, p);
     dug = d.r; bank = d.g; scraped = d.b;
     #ifdef LITE
-      digSlope = (vec2(digHeight(digAt(vLocal + vec2(e, 0.0), p)), digHeight(digAt(vLocal + vec2(0.0, e), p))) - digHeight(d)) / e;
+      // Untouched snow, which is nearly all of it, needs no second look.
+      if (d.r + d.g > 0.0004) digSlope = (vec2(digHeight(digAt(vLocal + vec2(e, 0.0), p)), digHeight(digAt(vLocal + vec2(0.0, e), p))) - digHeight(d)) / e;
     #else
       digSlope = vec2(digHeight(digAt(vLocal + vec2(e, 0.0), p)) - digHeight(digAt(vLocal - vec2(e, 0.0), p)), digHeight(digAt(vLocal + vec2(0.0, e), p)) - digHeight(digAt(vLocal - vec2(0.0, e), p))) / (2.0 * e);
     #endif
-    digSlope = clamp(digSlope, -2.2, 2.2) * (1.0 - smoothstep(0.03, 0.09, px));
+    digSlope = clamp(digSlope, -4.0, 4.0) * (1.0 - smoothstep(0.03, 0.09, px));
   }
   vec2 fe = abs(p - uDigAt.zw), ne = abs(p - uDigAt.xy);
-  float away = smoothstep(20.0, 29.0, max(ne.x, ne.y)) * (1.0 - smoothstep(TRACKS * 0.88, TRACKS, max(fe.x, fe.y)));
+  float away = smoothstep(10.0, 14.0, max(ne.x, ne.y)) * (1.0 - smoothstep(TRACKS * 0.88, TRACKS, max(fe.x, fe.y)));
   if (away > 0.0) {
     float e = 0.3;
     float c = max(texture2D(uFarDig, p / 512.0).r, 0.0);
     #ifdef LITE
-      vec2 s = 2.0 * (vec2(texture2D(uFarDig, (p + vec2(e, 0.0)) / 512.0).r, texture2D(uFarDig, (p + vec2(0.0, e)) / 512.0).r) - c);
+      vec2 s = c < 0.004 ? vec2(0.0) : 2.0 * (vec2(texture2D(uFarDig, (p + vec2(e, 0.0)) / 512.0).r, texture2D(uFarDig, (p + vec2(0.0, e)) / 512.0).r) - c);
     #else
       vec2 s = vec2(texture2D(uFarDig, (p + vec2(e, 0.0)) / 512.0).r - texture2D(uFarDig, (p - vec2(e, 0.0)) / 512.0).r, texture2D(uFarDig, (p + vec2(0.0, e)) / 512.0).r - texture2D(uFarDig, (p - vec2(0.0, e)) / 512.0).r);
     #endif
@@ -207,9 +228,10 @@ void main() {
   off *= 1.0 - 0.72 * trod;
   // Patches of light and of dense powder: see World.softness. Light snow lies in smooth pillows and
   // sparkles, dense snow is duller and shows its lumps.
-  float light = 0.5 + 0.5 * sin(p.x / 43.0 + 1.7 * sin(p.y / 67.0)) * sin(p.y / 49.0 + 1.9 * sin(p.x / 73.0)) + 0.16 * sin(p.x / 15.0 + 1.3 * sin(p.y / 21.0)) * sin(p.y / 17.0 + 1.5 * sin(p.x / 23.0));
+  float light = vSoft.x;
   light = clamp(light + 0.22 * shade.b - 0.5 * surf.b - 0.6 * shade.a + 1.5 * uFresh, 0.0, 1.0);
   float plush = powder * light, dense = powder * (1.0 - light);
+  float uneven = max(smoothstep(0.12, 0.6, shade.b), smoothstep(0.72, 0.92, vSoft.y) * 0.7), rough = mix(1.0, mix(0.16, 1.0, uneven), powder);
 
   vec2 s = g;
   float lumps = 0.0, groove = 0.0, pass = 0.0;
@@ -217,7 +239,7 @@ void main() {
   float good = (1.0 - smoothstep(0.12, 0.3, abs(length(piste.zw) - 1.0)));
   float groomed = on * good * (1.0 - smoothstep(0.02, 0.4, mogul)) * (1.0 - 0.85 * ice) * (1.0 - fresh * 0.94) * (1.0 - clamp(dug * 22.0 + scraped * 1.3, 0.0, 1.0)) * (1.0 - 0.6 * slush);
   if (groomed > 0.0) {
-    float K = 6.28318 / 0.17, u = piste.x + 0.03 * sin(p.x * 0.21) + 0.02 * vnoise(p * 0.8);
+    float K = 6.28318 / 0.125, u = piste.x + 0.03 * sin(p.x * 0.21) + 0.02 * vnoise(p * 0.8);
     float w = max(fwidth(u), 1e-5);
     float sharp = 1.0 - smoothstep(0.05, 0.13, w);
     float wave = u * K;
@@ -242,10 +264,10 @@ void main() {
   // Lumps, hollows and wind ripples, from big to small as you come closer.
   float near1 = 1.0 - smoothstep(0.02, 0.09, grazing), near2 = 1.0 - smoothstep(0.1, 0.5, grazing), near3 = 1.0 - smoothstep(0.8, 5.0, grazing);
   float soft = mix(0.35, 1.0, max(powder, fresh * 0.6)) * (1.0 - 0.75 * ice);
-  if (near3 > 0.0) { vec3 r = relief(p + 3.7, 41.0, (1.15 - 0.35 * plush) * off * soft); s += r.xy * near3; lumps += r.z * 0.5 * near3; }
+  if (near3 > 0.0) { vec3 r = relief(p + 3.7, 41.0, (1.15 - 0.35 * plush) * off * soft * mix(0.35, 1.0, rough)); s += r.xy * near3; lumps += r.z * 0.5 * near3; }
   #ifndef FAR
-  if (near2 > 0.0) { vec3 r = relief(p.yx * vec2(1.0, -1.0), 7.3, mix(0.012, 0.15 - 0.1 * plush, off) * soft + 0.05 * slush); s += vec2(-r.y, r.x) * near2; lumps += r.z * 1.4 * near2; }
-  if (near1 > 0.0) { vec3 r = relief(p, 1.7, (0.011 + 0.022 * dense + 0.03 * slush + 0.02 * bank * 6.0) * (1.0 - 0.7 * ice)); s += r.xy * near1; lumps += r.z * 5.0 * near1; }
+  if (near2 > 0.0) { vec3 r = relief(p.yx * vec2(1.0, -1.0), 7.3, mix(0.012, (0.15 - 0.1 * plush) * rough, off) * soft + 0.05 * slush); s += vec2(-r.y, r.x) * near2; lumps += r.z * 1.4 * near2; }
+  if (near1 > 0.0) { vec3 r = relief(p, 1.7, (0.011 + 0.022 * dense * rough + 0.03 * slush + 0.02 * bank * 6.0) * (1.0 - 0.7 * ice)); s += r.xy * near1; lumps += r.z * 5.0 * near1; }
   if (crust > 0.0) {
     // Sastrugi: the wind carves hard ripples, steep on the side it comes from.
     float u = dot(p, W), v = p.x * W.y - p.y * W.x, warp = vnoise(vec2(u * 0.35, v * 0.9)) * 2.6 + vnoise(p * 0.11) * 5.0;
@@ -280,9 +302,21 @@ void main() {
   albedo *= 1.0 - 0.07 * scraped - 0.045 * trod;
   float ao = 1.0 - shade.g * 0.5;
   ao *= clamp(1.0 + lumps * 1.3 + groove * 0.2 * groomed, 0.45, 1.12);
-  ao *= 1.0 - 0.45 * clamp(dug * mix(3.2, 1.3, powder), 0.0, 1.0);
+  ao *= 1.0 - 0.5 * clamp(dug * mix(3.4, 1.3, plush), 0.0, 1.0);
 
   float sun = sunlight(vPos, N0);
+  #ifndef FAR
+    // Down in a track and behind its lumps the sun doesn't reach: follow the ray of light a little way.
+    if (dist < 26.0 && sun > 0.01 && dug + bank > 0.004) {
+      float here = bank * (1.0 - clamp(dug * 9.0, 0.0, 1.0)) - dug, flat2 = length(uSunDir.xz), climb = max((uSunDir.y + dot(g, uSunDir.xz) * -1.0) / flat2, 0.05), lit = 1.0, far2 = 0.05;
+      vec2 to = uSunDir.xz / flat2;
+      for (int i = 0; i < SUNSTEPS; i++) {
+        lit = min(lit, 1.0 - (digHeight(digAt(vLocal + to * far2, p + to * far2)) - here - far2 * climb) / (0.012 + far2 * 0.12));
+        far2 *= 1.9;
+      }
+      sun *= clamp(lit, 0.0, 1.0);
+    }
+  #endif
   float thin = clamp(0.25 + plush * 0.45 + bank * 7.0 + crust * 0.3 + lumps * 1.2 + mogul * 0.25, 0.0, 1.0) * (1.0 - ice);
   float inside = clamp((dug - 0.09 * powder) * mix(4.5, 1.8, powder), 0.0, 1.0) * (1.0 - 0.6 * smoothstep(0.0, 0.7, abs(s.x) + abs(s.y)));
   vec3 lamps = lampLight(vPos, n);
@@ -360,7 +394,7 @@ void main() {
     col *= 1.0 - vec3(0.72, 0.52, 0.28) * gap * sat(blow);
     col = mix(col, uSunColor * (0.34 + 1.0 * back) * sun + uFill * 1.25, sat(smoke * blow * 0.9));
   }
-  gl_FragColor = vec4(haze(col, vPos), 1.0);
+  gl_FragColor = vec4(haze(col, vPos), AWAY(vPos));
 }`
 
 // `quarter`: only the part towards east, south, west or north (0..3).
@@ -394,19 +428,40 @@ function texture(data, n, format, type, filter = T.LinearFilter) {
   return t
 }
 
+// Its data can go once it is on the graphics card.
+const once = (t) => {
+  t.onUpdate = () => {
+    t.onUpdate = null
+    t.source.data = null
+  }
+  return t
+}
+
 const picture = (url) => new Promise((done, fail) => {
   const i = new Image()
   i.onload = () => done(i)
   i.onerror = () => fail(new Error('Could not load ' + url))
   i.src = url
 })
+// The game can do without these: plain grey takes the place of a picture that won't load.
+const orPlain = (url) => picture(url).catch(() => picture(url + '?again')).catch((e) => {
+  console.warn(e.message)
+  const c = document.createElement('canvas'), g = c.getContext('2d')
+  c.width = c.height = 64
+  if (g) {
+    g.fillStyle = '#808080'
+    g.fillRect(0, 0, 64, 64)
+  }
+  return c
+})
 
 export async function loadPictures() {
-  const [snow, rock] = await Promise.all([picture('./textures/snow-height.webp'), picture('./textures/rock.webp')])
+  const [snow, rock] = await Promise.all([orPlain('./textures/snow-height.webp'), orPlain('./textures/rock.webp')])
   // Heights to slopes, so that patches of different sizes simply add up. (From RC Flight Sim.)
   const n = 512, c = document.createElement('canvas')
   c.width = c.height = n
   const g = c.getContext('2d', { willReadFrequently: true })
+  if (!g) throw new Error('No 2D drawing')
   g.drawImage(snow, 0, 0, n, n)
   const p = g.getImageData(0, 0, n, n).data, out = new Uint8Array(n * n * 4), at = (x, y) => p[(((y + n) % n) * n + ((x + n) % n)) * 4]
   for (let y = 0, k = 0; y < n; y++)
@@ -437,6 +492,7 @@ export async function loadPictures() {
 export class Terrain {
   constructor(world, stage, fixtures) {
     this.world = world
+    this.ridges = fixtures.ridges
     const q = stage.quality, n = q.grid, levels = q.levels
     this.cell = q.cell
     this.n = n
@@ -451,10 +507,10 @@ export class Terrain {
       surf[k * 4 + 2] = byte(world.scour[k])
       surf[k * 4 + 3] = byte(max(smooth(3.5, -1, world.trailEdge[k]), 0.62 * smooth(330, 230, hypot((X0 + (k % GRID) * CELL) / 1.5, Z0 + floor(k / GRID) * CELL - 70)))) // trodden: trails, streets, the village
     }
-    DATA.uEdge.value = texture(edges, GRID, T.RGFormat, T.FloatType, T.NearestFilter)
-    DATA.uSurface.value = texture(surf, GRID, T.RGBAFormat, T.UnsignedByteType)
+    DATA.uEdge.value = once(texture(edges, GRID, T.RGFormat, T.FloatType, T.NearestFilter))
+    DATA.uSurface.value = once(texture(surf, GRID, T.RGBAFormat, T.UnsignedByteType))
     DATA.uLake.value.set(world.lake.x, world.lake.z, world.lake.rx, world.lake.rz)
-    this.#slopes(stage.renderer)
+    this.#slopes(stage.renderer, q.lite ? 2 : 1)
 
     // Mountain shadow, occlusion, forest and slush.
     this.shade = new Uint8Array(count * 4)
@@ -467,7 +523,7 @@ export class Terrain {
     // By night: how much light the lamps throw on each spot.
     const glow = new Uint8Array(count * 4)
     for (let k = 0; k < count; k++) for (let c = 0; c < 3; c++) glow[k * 4 + c] = byte(world.glow[k * 3 + c] / 2)
-    U.uLampMap.value = texture(glow, GRID, T.RGBAFormat, T.UnsignedByteType)
+    U.uLampMap.value = once(texture(glow, GRID, T.RGBAFormat, T.UnsignedByteType))
     U.uShade.value = texture(this.shade, GRID, T.RGBAFormat, T.UnsignedByteType)
     // Half-resolution heights are plenty for the shadows of whole mountains.
     this.low = new Float32Array(count)
@@ -480,32 +536,48 @@ export class Terrain {
     this.plain = new T.ShaderMaterial({ uniforms, vertexShader: VERTEX, fragmentShader, defines: { FAR: 1 } })
     this.level = Array.from({ length: levels }, (_, i) => ({ cell: q.cell * 2 ** i }))
     // The ring you stand in, and the others in quarters: those behind you aren't drawn.
-    const plain = this.level.findIndex(({ cell }) => (n / 4 - 2) * cell > (q.lite ? 165 : 255)), round = (from, to) => [0, 1, 2, 3].map((q) => [from, to, n / 4 - 2, q])
-    this.parts = [[0, 1, 0], ...round(1, plain), ...round(plain, levels)].map(([a, b, hole, quarter]) => {
+    const plain = this.level.findIndex(({ cell }) => (n / 4 - 2) * cell > (q.lite ? 135 : 255)), round = (from, to) => [0, 1, 2, 3].map((q) => [from, to, n / 4 - 2, q])
+    
+    const part = (material, layer) => ([a, b, hole, quarter]) => {
       const g = gridGeometry(n, hole, quarter), at = new T.InstancedBufferAttribute(new Float32Array((b - a) * 3), 3)
       at.setUsage(T.DynamicDrawUsage)
       g.setAttribute('aLevel', at)
       g.instanceCount = b - a
-      const m = new T.Mesh(g, a >= plain ? this.plain : this.material)
+      const m = new T.Mesh(g, material || (a >= plain ? this.plain : this.material))
+      m.layers.set(layer)
       m.frustumCulled = false
       m.renderOrder = 20 + a
       stage.scene.add(m)
       return { at, from: a, to: b, quarter, g, m }
-    })
+    }
+    this.parts = [[0, 1, 0], ...round(1, plain), ...(q.lite ? [] : round(plain, levels))].map(part(null, LIVE))
+    if (q.lite) {
+      // Further off it comes in chunks, simplified beforehand: once as you see it, out to where the
+      // panorama takes over, and once for the panorama.
+      const inner = this.level[plain - 1].cell * (n / 2 - 5)
+      this.chunks = new Chunks(world)
+      this.wide = this.#chunk(stage, { ...uniforms, uInner: { value: inner } }, fragmentShader, {}, LIVE, 40000, { from: inner, to: EDGE, far: [320, 600, 1e9] })
+      this.farCentre = { value: new T.Vector2() }
+      this.pano = this.#chunk(stage, { ...uniforms, uCentre: this.farCentre }, fragmentShader, { PANO: 1 }, FAR_OFF, 60000, { from: 0, to: 1e6, far: [0, 900, 2000] })
+    }
     this.#shapes(stage, uniforms, fragmentShader, fixtures)
     this.#distance(stage)
   }
 
-  // Slopes of the smooth surface, with smaller copies for the distance.
-  #slopes(renderer) {
-    const target = new T.WebGLRenderTarget(N, N, { format: T.RGFormat, type: T.HalfFloatType, depthBuffer: false, generateMipmaps: true, minFilter: T.LinearMipmapLinearFilter, magFilter: T.LinearFilter })
+  // Slopes of the smooth surface, with smaller copies for the distance. `per`: how many heights to a
+  // pixel, each way.
+  #slopes(renderer, per) {
+    const target = new T.WebGLRenderTarget(N / per, N / per, { format: T.RGFormat, type: T.HalfFloatType, depthBuffer: false, generateMipmaps: true, minFilter: T.LinearMipmapLinearFilter, magFilter: T.LinearFilter })
     target.texture.anisotropy = 4
     const m = screenMaterial('precision highp sampler2D; uniform sampler2D uHeight; ' + /* glsl */ `
       float h(ivec2 p) { return texelFetch(uHeight, clamp(p, ivec2(0), ivec2(${N - 1})), 0).r; }
-      void main() { ivec2 p = ivec2(gl_FragCoord.xy); vec3 w = vec3(1.0, 4.0, 1.0) / 6.0; vec2 g = vec2(0.0);
+      vec2 slope(ivec2 p) { vec3 w = vec3(1.0, 4.0, 1.0) / 6.0; vec2 g = vec2(0.0);
         for (int i = -1; i <= 1; i++) { g.x += w[i + 1] * (h(p + ivec2(1, i)) - h(p + ivec2(-1, i))); g.y += w[i + 1] * (h(p + ivec2(i, 1)) - h(p + ivec2(i, -1))); }
-        gl_FragColor = vec4(g / ${(2 * STEP).toFixed(1)}, 0.0, 1.0); }`, { uHeight: DATA.uHeight })
+        return g / ${(2 * STEP).toFixed(1)}; }
+      void main() { vec2 g = vec2(0.0); for (int j = 0; j < ${per}; j++) for (int i = 0; i < ${per}; i++) g += slope(ivec2(gl_FragCoord.xy) * ${per} + ivec2(i, j));
+        gl_FragColor = vec4(g / ${(per * per).toFixed(1)}, 0.0, 1.0); }`, { uHeight: DATA.uHeight })
     pass(renderer, m, target)
+    m.dispose()
     renderer.setRenderTarget(null)
     DATA.uSlope.value = target.texture
   }
@@ -608,7 +680,7 @@ export class Terrain {
           col = mix(col, solidLight(mix(vec3(0.15, 0.16, 0.19), vec3(0.27, 0.25, 0.25), b.z), n, sun, ao), rock * 0.86);
           float wood = (1.0 - smoothstep(560.0, 860.0, vPos.y + (al - 0.43) * 700.0)) * smoothstep(30.0, 110.0, vPos.y) * smoothstep(0.33, 0.5, bl + (cl - 0.43) * 0.8 + length(vSlope) * 0.12) * (1.0 - rock);
           col = mix(col, forestLight(vPos.y, n, sun, ao), wood * 0.94);
-          gl_FragColor = vec4(haze(col, vPos), 1.0);
+          gl_FragColor = vec4(haze(col, vPos), AWAY(vPos));
         }`,
     })
     // In squares, so that those out of view are skipped. Coarser far away, with a skirt to hide the seams.
@@ -633,6 +705,8 @@ export class Terrain {
         g.setIndex(index)
         const mesh = new T.Mesh(g, material)
         mesh.renderOrder = 25 + away / 1e5
+        mesh.matrixAutoUpdate = false
+        if (stage.quality.lite) mesh.layers.set(BEYOND)
         stage.scene.add(mesh)
       }
     // Forest stands on them out to some distance; beyond that it is only a colour on the ground.
@@ -675,8 +749,58 @@ export class Terrain {
 
   update(x, z, frustum) {
     DATA.uCentre.value.set(x, z)
+    this.#around(this.parts, x, z, frustum)
+  }
+  // One shape that holds all the chunks to be drawn.
+  #chunk(stage, uniforms, fragmentShader, defines, layer, room, range) {
+    const g = new T.BufferGeometry(), out = { v: new Float32Array(room * 3), index: new Uint32Array(room * 3), corners: 0, count: 0 }
+    g.setAttribute('position', new T.BufferAttribute(out.v, 3).setUsage(T.DynamicDrawUsage))
+    g.setIndex(new T.BufferAttribute(out.index, 1).setUsage(T.DynamicDrawUsage))
+    g.setDrawRange(0, 0)
+    const m = new T.Mesh(g, new T.ShaderMaterial({ uniforms, vertexShader: VERTEX, fragmentShader, defines: { FAR: 1, CHUNK: 1, ...defines } }))
+    m.layers.set(layer)
+    m.frustumCulled = false
+    m.renderOrder = 24
+    stage.scene.add(m)
+    return { g, m, out, range, box: new T.Box3() }
+  }
+  // `spare`: how much further than the picture to look, as a share of the distance.
+  #gather({ g, out, range, box }, eye, frustum, spare) {
+    const { from, to, far } = range
+    this.chunks.gather(eye, from, to, far, (c) => {
+      const more = spare ? 12 + spare * hypot(c.x - eye.x, c.z - eye.z) : 0, half = WIDE / 2 + more
+      box.min.set(c.x - half, c.low - more - 8, c.z - half)
+      box.max.set(c.x + half, c.high + more, c.z + half)
+      return frustum.intersectsBox(box) && !(spare && this.ridges.hide(eye, c.tops))
+    }, out)
+    // With nothing in view there is nothing to send. (To WebGL a length of 0 means all of the array.)
+    if (out.count) for (const [a, n] of [[g.attributes.position, out.corners * 3], [g.index, out.count]]) {
+      a.clearUpdateRanges()
+      a.addUpdateRange(0, n)
+      a.needsUpdate = true
+    }
+    g.setDrawRange(0, out.count)
+  }
+  // For one piece of the panorama.
+  distant(from, frustum) {
+    this.farCentre.value.set(from.x, from.z)
+    this.#gather(this.pano, from, frustum, 0)
+  }
+  // The chunks in view, found again when you have moved or turned a little.
+  look(camera) {
+    if (!this.wide) return
+    const s = (this.seen ||= { at: new T.Vector3(1e9, 0, 0), turn: new T.Quaternion(), fov: 0, frustum: new T.Frustum(), m: new T.Matrix4() }), eye = camera.position
+    if (s.at.distanceTo(eye) < 12 && s.turn.angleTo(camera.quaternion) < 0.07 && abs(s.fov - camera.fov) < 2 && s.aspect === camera.aspect) return
+    s.at.copy(eye)
+    s.turn.copy(camera.quaternion)
+    s.fov = camera.fov
+    s.aspect = camera.aspect
+    s.frustum.setFromProjectionMatrix(s.m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
+    this.#gather(this.wide, eye, s.frustum, 0.09)
+  }
+  #around(parts, x, z, frustum) {
     const box = (this.box ||= new T.Box3()), { low } = this
-    for (const { at, from, to, quarter, g, m } of this.parts) {
+    for (const { at, from, to, quarter, g, m } of parts) {
       let n = 0
       for (let l = from; l < to; l++) {
         const c = this.level[l].cell, reach = (this.n / 2) * c

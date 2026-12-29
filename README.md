@@ -16,7 +16,7 @@ Serve `dist` over HTTP. No bundler, install step or API key is needed.
 npm start        # or: python3 -m http.server 8000 --directory dist
 ```
 
-Open [localhost:8000](http://localhost:8000/). The game needs WebGL 2 and is meant for a computer or phone with a real graphics chip. Graphics can be set to low, medium or high on the start screen and in the pause menu, or with `?graphics=low` in the address.
+Open [localhost:8000](http://localhost:8000/). The game needs WebGL 2 with the `EXT_color_buffer_float` or `EXT_color_buffer_half_float` extension and is meant for a computer or phone with a real graphics chip. Graphics can be set to low, medium or high on the start screen and in the pause menu, or with `?graphics=low` in the address.
 
 | Move | Keyboard |
 | --- | --- |
@@ -41,8 +41,10 @@ A gamepad works too. Touch devices get on-screen buttons, and you drag to steer.
 | Files | What they do |
 | --- | --- |
 | `world.js`, `park.js`, `lift-lines.js`, `sim.js` | The ski area and the physics. No graphics, so the tests use the same code as the game. |
-| `save.js`, `meter.js` | Saved progress, and the frame times you can switch on in the pause menu (or with F). |
-| `terrain.js`, `deform.js` | Snow surface: ground mesh, snow shader, tracks, drifts, spindrift. |
+| `save.js`, `passage.js`, `meter.js`, `gputime.js` | Saved progress, which trails you have skied, and the frame times you can switch on in the pause menu (or with F). |
+| `pace.js`, `backdrop.js`, `renew.js` | Keeping it smooth: how many pixels to draw, on Low which effects to leave out while frames are slow, and there too the distance in panoramas that are renewed bit by bit. |
+| `terrain.js`, `deform.js`, `settle.js` | Snow surface: ground mesh, snow shader, tracks, drifts, spindrift. |
+| `chunks.js` | The mountain in squares of 256 m, simplified beforehand to four levels of detail (used further off, on Low). |
 | `light.js`, `weather.js` | Sky, shadows, haze, bloom, weather and time of day. |
 | `trees.js`, `solids.js`, `props.js`, `lifts.js` | Forest (models up close, then pictures of 1, 4 and 16 trees out to the horizon), village, signs, lights and lifts. |
 | `skeleton.js` | The skier's 19 named bones and how they move: knees that absorb bumps, arms that keep the balance. |
@@ -62,6 +64,8 @@ The runs, lifts and peaks are listed in `tools/resort-plan.mjs`. `npm run world`
 `npm test` needs Node 22 or newer. It skis every run from top to village, and checks the snow types, tricks, rails, half-pipe, trees, lifts and saved games.
 
 `npm run test:browser` starts the game in Chromium and tries the menus, pausing, touch, sound, losing the focus and damaged saves. It needs Playwright: `npm install --no-save playwright@1.63.0 && npx playwright install chromium`.
+
+`npm run test:cost` counts what a frame costs on Low, from summit to village: triangles, draw calls, uploads and graphics memory. It fails if one of them grows past its limit. For the other settings: `node tests/perf-probe.mjs medium,high`. It draws in software, so it says nothing about the speed of a real phone.
 
 ### Publishing
 

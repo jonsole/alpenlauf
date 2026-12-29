@@ -13,6 +13,7 @@ export class Eye {
     this.yaw = 0
     this.fov = 62
     this.shake = 0
+    this.calm = false // asked for less motion: no shaking, tilting or zooming
     this.roll = 0
     this.turn = { x: 0, y: 0 } // looking round by hand
     this.clock = 0
@@ -26,6 +27,7 @@ export class Eye {
   }
   #put(dt, fov) {
     const c = this.camera
+    if (this.calm) this.shake = this.roll = 0
     this.shake = ease(this.shake, 0, 5, dt)
     this.clock += dt
     c.position.copy(this.pos)
@@ -73,7 +75,7 @@ export class Eye {
       const h = p.yaw + turnTo(p.yaw, course) * 0.6 + this.turn.x
       this.aim.set(this.pos.x + sin(h) * 10, this.pos.y + climb * 9 - 1.4 + this.turn.y * 10, this.pos.z - cos(h) * 10)
       this.roll = ease(this.roll, -lean * 0.55, 8, dt)
-      return this.#put(dt, 74 + clamp(v / 35) * 14)
+      return this.#put(dt, 74 + (this.calm ? 4 : clamp(v / 35) * 14))
     }
     const wide = this.view === 'wide', back = (wide ? 9.5 : 5.1) + v * 0.045, high = (wide ? 4 : 2.15) - climb * back * 0.72 + (p.air ? 0.5 : 0) + this.turn.y * 4
     const want = new T.Vector3(p.x - fx * back, p.y + high, p.z - fz * back)
@@ -94,7 +96,7 @@ export class Eye {
       this.aim.y = ease(this.aim.y, look.y, 8, dt) + p.vy * dt * 0.75
     }
     this.roll = ease(this.roll, p.air || p.crash ? 0 : -p.edge * clamp(v / 22) * 0.075, 5, dt)
-    this.#put(dt, (wide ? 60 : 64) + 17 * smooth(6, 34, v))
+    this.#put(dt, (wide ? 60 : 64) + (this.calm ? 5 : 17 * smooth(6, 34, v)))
   }
 
   // Beside a cabin, chair or button on its way up.

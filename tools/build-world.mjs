@@ -3,12 +3,17 @@
 import { writeFileSync, mkdirSync } from 'node:fs'
 import { deflateSync } from 'node:zlib'
 import {
-  min, max, abs, cos, sin, PI, sqrt, floor, hypot, atan2,
+  min, max, abs, cos, sin, PI, sqrt, floor, atan2,
   clamp, mix, smooth, random, noise, fbm,
 } from '../dist/src/math.js'
 import { GRID, CELL, X0, Z0, UNIT, FAR_GRID, FAR_CELL, FAR0, FAR_UNIT } from '../dist/src/grid.js'
 import { SCALE, peaks, runs as runPlans, bridges, trails as trailPlans, links as linkPlans, lifts } from './resort-plan.mjs'
+import { checkPlan } from './check-plan.mjs'
 
+checkPlan({ peaks, runs: runPlans, bridges, trails: trailPlans, links: linkPlans, lifts })
+
+// The exact one: the game's faster version rounds differently, which would shift the mountain a little.
+const { hypot } = Math
 const N = GRID,
   h = new Float32Array(N * N),
   heights = h
@@ -46,11 +51,11 @@ function macro(x, z) {
     angle = atan2(wx, -min(wz, -1)) // 0 is north, positive is east
   const t = max(0, r - 260) / 4150
   // One steady, steep slope from the village to the rim, with no shelf in between.
-  let y = 850 * (t < 1 ? 1 - (1 - t) ** 1.08 : 1)
+  let y = 850 * (t < 1 ? 1 - (1 - t) ** 1.35 : 1)
   // Beyond the rim the ground falls into the next valley.
   y -= 420 * smooth(4700, 6600, r)
   // Spurs running down between the bowls.
-  const spur = 0.5 + 0.5 * cos(angle * 6.1 + 0.55 * sin(r / 900))
+  const spur = 0.5 + 0.5 * cos(angle * 9.3 + 0.55 * sin(r / 900))
   y += 105 * (spur ** 1.7 - 0.36) * smooth(700, 2300, r) * (1 - smooth(4300, 5200, r))
   // Summits.
   for (const p of peaks) {
@@ -224,6 +229,25 @@ for (let y = -3; y <= 3; y++)
     if (a === 1) moves.push([x, y, hypot(x, y) * step])
   }
 const coarse = (i, j) => h[j * S * N + i * S]
+// How far a place stands above the ground around it: positive on a ridge, negative in a hollow.
+const relief = new Float32Array(M * M)
+for (let j = 0; j < M; j++)
+  for (let i = 0; i < M; i++) {
+    let around = 0
+    for (let a = 0; a < 12; a++) for (const d of [70, 150]) around += at(X0 + i * step + d * cos((a * PI) / 6), Z0 + j * step + d * sin((a * PI) / 6))
+    relief[j * M + i] = coarse(i, j) - around / 24
+  }
+// The deepest hollow close by: where the ground would lead a piste anyway.
+function hollow([x, z], reach = 130) {
+  let best = [1e9]
+  for (let b = -reach; b <= reach; b += step) for (let a = -reach; a <= reach; a += step) {
+    const d = hypot(a, b)
+    if (d > reach) continue
+    const i = Math.round((x + a - X0) / step), j = Math.round((z + b - Z0) / step), y = relief[j * M + i] + d * 0.05
+    if (y < best[0]) best = [y, X0 + i * step, Z0 + j * step]
+  }
+  return best.slice(1)
+}
 function route(from, to, plan) {
   const start = [Math.round((from[0] - X0) / step), Math.round((from[1] - Z0) / step)],
     goal = [Math.round((to[0] - X0) / step), Math.round((to[1] - Z0) / step)]
@@ -273,6 +297,8 @@ function route(from, to, plan) {
       const side = abs(coarse(clamp(a + Math.sign(dj) * 2, 0, M - 1), b - Math.sign(di) * 2) -
         coarse(a - Math.sign(dj) * 2, clamp(b + Math.sign(di) * 2, 0, M - 1))) / (4 * step)
       c += side * side * 3
+      // Keep off the ridges, and let the hollows lead the way.
+      c += plan.land ? clamp(relief[q] / 4, -0.5, 6) : 0
       const home = hypot(X0 + a * step, Z0 + b * step)
       if (Z0 + b * step > -90) c += 25
       c += used[q] * 26 * smooth(230, 480, home)
@@ -326,7 +352,7 @@ console.time('runs')
 const runs = []
 for (const plan of runPlans) {
   let path = []
-  const stops = [topOf[plan.from], ...plan.via]
+  const stops = [topOf[plan.from], ...plan.via.map((p) => (hypot(...p) < 500 || plan.snow === 'park' ? p : hollow(p)))]
   for (let i = 1; i < stops.length; i++) path.push(...route(stops[i - 1], stops[i], plan).slice(i > 1 ? 1 : 0))
   path = resample(path, 8)
   const px = gauss(path.map((p) => p[0]), 4.5), pz = gauss(path.map((p) => p[1]), 4.5)
@@ -395,6 +421,57 @@ const CLEAR = 8.4 // height of the bridge over the run below it
 const before = h.slice()
 const heightAt = (y, { i, f }) => mix(y[i], y[i + 1], f)
 const profiles = levels()
+// The lie of the land. A run can't be as uneven as the mountain, so on a mountain left as it is it would
+// stand on a dam. Instead the whole slope follows the run's own profile, far out to either side. Then
+// it opens up around the run as real pistes do, into a bowl, a gully or a forest cut, and what is left
+// between the runs stands as ribs.
+{
+  // The depth of a hollow and how wide it is (m), and the same again for a narrower one inside it.
+  const lands = { bowl: [40, 170, 4, 60], gully: [24, 130, 15, 42], forest: [18, 120, 4, 45], face: [10, 150, 0, 50], hill: [16, 130, 4, 50] }
+  const cut = new Float32Array(N * N), lift = new Float32Array(N * N), weight = new Float32Array(N * N), reached = new Float32Array(N * N), REACH = 560
+  for (const [r, run] of runs.entries()) {
+    const { path, land } = run, last = path.length - 1, near = new Float32Array(N * N).fill(1e9), where = new Float32Array(N * N), R = REACH / CELL
+    for (let i = 0; i <= last; i++) {
+      const [px, pz] = path[i], u0 = Math.round((px - X0) / CELL), v0 = Math.round((pz - Z0) / CELL)
+      for (let v = max(0, v0 - R); v <= min(N - 1, v0 + R); v++) for (let u = max(0, u0 - R); u <= min(N - 1, u0 + R); u++) {
+        const d = (X0 + u * CELL - px) ** 2 + (Z0 + v * CELL - pz) ** 2, k = v * N + u
+        if (d < near[k]) {
+          near[k] = d
+          where[k] = i
+        }
+      }
+    }
+    // What lies where, without a sudden change from one to the next.
+    const form = [0, 1, 2, 3].map((q) => gauss(path.map((_, i) => lands[land.findLast(([, from]) => i / last >= from)[0]][q] * (0.85 + 0.5 * noise(i / 26, run.n, 162)) * (q % 2 ? 1 : smooth(4, 40, i))), 9))
+    const off = gauss(path.map((p, i) => profiles[r][i] + (form[0][i] + form[2][i]) * smooth(200, 520, hypot(p[0], p[1] + 95)) - at(...p)), 5)
+    run.off = off
+    for (let k = 0; k < N * N; k++) {
+      if (near[k] > REACH * REACH) continue
+      const i = where[k], x = X0 + (k % N) * CELL, z = Z0 + floor(k / N) * CELL, far = sqrt(near[k])
+      const d = max(0, far - run.width[i]) * (1 + 0.4 * noise(x / 150, z / 150, 163) + 0.25 * noise(x / 52, z / 52, 164)), [deep, wide, more, narrow] = form.map((f) => f[i])
+      const y = (deep * Math.exp(-((d / wide) ** 2)) + more * Math.exp(-((d / narrow) ** 2))) * smooth(200, 520, hypot(x, z + 95))
+      // Where two overlap, about the deeper of the two.
+      cut[k] = (cut[k] ** 4 + y ** 4) ** 0.25
+      const w = 1 / (near[k] + 400) ** 1.5
+      lift[k] += w * off[i]
+      weight[k] += w
+      reached[k] = max(reached[k], smooth(REACH, 30, far))
+    }
+  }
+  let change = lift.map((v, k) => (weight[k] ? (v / weight[k]) * reached[k] * smooth(150, 330, hypot(X0 + (k % N) * CELL, Z0 + floor(k / N) * CELL + 95)) : 0))
+  // No creases where one run's influence gives way to another's.
+  for (let pass = 0; pass < 90; pass++) {
+    const was = change
+    change = was.slice()
+    for (let j = 1; j < N - 1; j++) for (let k = j * N + 1; k < j * N + N - 1; k++) if (reached[k]) change[k] = (was[k] * 2 + was[k - 1] + was[k + 1] + was[k - N] + was[k + N]) / 6
+  }
+  for (let k = 0; k < N * N; k++) h[k] += change[k] - cut[k]
+  // The tops stay as high and as level as they were.
+  for (const p of tops) for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const d = hypot(X0 + i * CELL - p.x, Z0 + j * CELL - p.z)
+    if (d < 130) h[j * N + i] = mix(p.y, h[j * N + i], smooth(44, 130, d))
+  }
+}
 for (let pass = 0; pass < 3; pass++) {
   const level = new Float32Array(N * N), weight = new Float32Array(N * N), hold = new Float32Array(N * N)
   for (const [r, run] of runs.entries()) gradeRun(run, profiles[r], level, weight, hold, pass === 2 ? 150 : 70, crossings.filter((c) => c.bridge && c.over.run === r).map((c) => ({ i: c.over.i, reach: (runs[c.under.run].width[c.under.i] + 19) / 8 })))
@@ -418,7 +495,8 @@ function levels() {
     const [lo, hi] = run.limits
     const gaps = path.map((p, i) => {
       const l = i ? hypot(p[0] - path[i - 1][0], p[1] - path[i - 1][1]) : 0
-      return [l * (away[i] < 130 ? 0 : i < 8 ? 0.1 : lo), l * hi]
+      // (Level at the very top, where the lift station stands.)
+      return [l * (away[i] < 130 || i < 5 ? 0 : i < 8 ? 0.1 : lo), l * (i < 5 ? 0.03 : hi)]
     })
     natural[0] = at(...path[0])
     const foot = away.findIndex((d, i) => i > 20 && d < 290)
@@ -544,40 +622,40 @@ function gradeRun(run, level, sum, weight, hold, reach, gaps) {
       hold[k] = max(hold[k], w)
     }
 }
-// Beside parts of the red and black runs the mountain simply falls away.
+// Beside a run the snow never drops away sharply, except along a few short edges on the red and black ones.
 {
   const src = h.slice()
-  for (const run of runs) {
-    if (!run.cliff) continue
-    const { path } = run, parts = []
-    for (let i = 28; i < path.length - 40; i++) {
-      if (hypot(path[i][0], path[i][1] + 95) < 380 || noise(i / 34, run.n, 160) < 0.06) continue
-      const [ax, az] = path[i - 3], [bx, bz] = path[i + 3], l = hypot(bx - ax, bz - az), nx = -(bz - az) / l, nz = (bx - ax) / l
-      parts.push([i, nx, nz])
+  for (const [r, run] of runs.entries()) {
+    const { path } = run, last = path.length - 1, meets = crossings.flatMap((c) => [c.over, c.under]).filter((c) => c.run === r)
+    const beside = (i, off) => {
+      const [ax, az] = path[max(0, i - 3)], [bx, bz] = path[min(last, i + 3)], l = hypot(bx - ax, bz - az)
+      return at(path[i][0] - ((bz - az) / l) * off, path[i][1] + ((bx - ax) / l) * off, src)
     }
-    // Always on the side that is lower already, and the same side for a whole stretch.
-    for (let a = 0; a < parts.length; ) {
-      let b = a, fall = 0
-      while (b < parts.length && parts[b][0] - parts[a][0] === b - a) {
-        const [i, nx, nz] = parts[b], [x, z] = path[i]
-        fall += at(x + nx * 60, z + nz * 60, src) - at(x - nx * 60, z - nz * 60, src)
-        b++
-      }
-      if (b - a > 9) run.drops = [...(run.drops || []), [parts[a][0], parts[b - 1][0], fall < 0 ? 1 : -1]]
-      a = b
+    const lean = gauss(path.map((_, i) => beside(i, 60) - beside(i, -60)), 8)
+    run.edge = []
+    for (let i = 34; i < last - 55 && run.edge.length < run.edges; i++) {
+      // 80 to 110 m long, where the hill falls away anyway and nothing else is near.
+      const long = 10 + ((run.n * 7 + i) % 5)
+      if (abs(lean[i + 5]) < 12 || (run.edge.length && i - run.edge.at(-1)[1] < 60)) continue
+      if (meets.some((m) => abs(m.i - i - long / 2) < 26) || runs.some((o) => o !== run && [0, long].some((k) => {
+        const [x, z] = path[i + k]
+        return o.path.some((q) => hypot(q[0] - x, q[1] - z) < 90)
+      }))) continue
+      run.edge.push([i, i + long, lean[i + 5] < 0 ? 1 : -1])
     }
-    if (!run.drops) continue
-    for (let k = 0; k < N * N; k++) {
-      const d = run.best[k]
-      if (d < 2 || d > 130) continue
-      let along = 0
-      for (const [from, to, side] of run.drops) if (side * run.where[k] > 0) along = max(along, smooth(from, from + 16, abs(run.where[k])) * smooth(to, to - 16, abs(run.where[k])))
-      if (!along) continue
-      let others = 1e9
-      for (const o of runs) if (o !== run) others = min(others, o.best[k])
-      const goal = min(src[k], run.want[k] - run.cliff * (0.75 + 0.5 * noise((k % N) / 9, k / N / 9, 161)) * along)
-      h[k] = min(h[k], mix(src[k], goal, smooth(2, 13, d) * (1 - smooth(50, 130, d)) * smooth(10, 40, others)))
-    }
+  }
+  for (let k = 0; k < N * N; k++) {
+    let run, near = 1e9
+    for (const r of runs) if (r.best[k] < near) near = (run = r).best[k]
+    if (near < 2 || near > 130) continue
+    const i = abs(run.where[k]), side = run.where[k] > 0 ? 1 : -1
+    let edge = 0
+    for (const [from, to, s] of run.edge) if (s === side) edge = max(edge, smooth(from - 1, from + 4, i) * smooth(to + 1, to - 4, i))
+    const d = near - 2, away = smooth(230, 420, hypot(X0 + (k % N) * CELL, Z0 + floor(k / N) * CELL + 95))
+    // A shoulder of snow: no steeper than this close to the run, then on down the mountain.
+    const shoulder = run.want[k] - 0.3 * d
+    if (src[k] < shoulder) h[k] = mix(src[k], shoulder, 0.9 * (1 - edge) * smooth(75, 12, d) * away)
+    if (edge) h[k] = min(h[k], mix(src[k], min(src[k], run.want[k] - run.cliff), edge * smooth(1, 12, d) * smooth(110, 45, d)))
   }
 }
 console.timeEnd('runs')
@@ -590,7 +668,14 @@ for (const [n, plan] of [...linkPlans, ...trailPlans].entries()) {
     const p = runs.find((r) => r.n === run).path
     return p[Math.round(f * (p.length - 1))]
   }
-  const stops = [spot(plan.from), ...(plan.via || []), spot(plan.to)], style = { grade: link ? 0.18 : 0.28 }
+  // It has to go down, so it joins the other run a little further on if need be.
+  const start = spot(plan.from), least = link ? 0.16 : 0.2
+  let f = plan.to[1]
+  for (; f < plan.to[1] + 0.16; f += 0.01) {
+    const end = spot([plan.to[0], f])
+    if (at(...start) - at(...end) > least * hypot(end[0] - start[0], end[1] - start[1])) break
+  }
+  const stops = [start, ...(plan.via || []), spot([plan.to[0], f])], style = { grade: link ? 0.18 : 0.28 }
   let path = []
   for (let i = 1; i < stops.length; i++) path.push(...route(stops[i - 1], stops[i], style).slice(i > 1 ? 1 : 0))
   path = resample(path, 6)
@@ -624,6 +709,51 @@ for (const [n, plan] of [...linkPlans, ...trailPlans].entries()) {
     h[k] = mix(h[k], goal, smooth(bank, half + 2.5, d) * smooth(2, 16, run))
   }
   ;(link ? links : trails).push({ name: plan.name, path })
+}
+
+// ---- Room for the lifts ------------------------------------------------------------------------
+// A station beside a run moves along it, or to its other side, to where the ground is gentlest.
+// Then the snow round every station outside the village is levelled.
+const pads = []
+for (const lift of lifts) {
+  const flat = lift.kind === 'button' ? 9 : 17
+  for (const end of ['from', 'to']) {
+    const p = lift[end]
+    if (typeof p === 'string') continue
+    let spot
+    if (Array.isArray(p)) spot = [0, ...p, at(...p)]
+    else {
+      const run = runs.find((r) => r.n === p.run), last = run.path.length - 1
+      for (let k = -20; k <= 20; k++) for (const side of [1, -1]) {
+        const where = p.at + k * 0.005, i = clamp(Math.round(where * last), 3, last - 3), [ax, az] = run.path[i - 3], [bx, bz] = run.path[i + 3], l = hypot(bx - ax, bz - az), off = (run.width[i] + p.off) * side
+        const x = run.path[i][0] - ((bz - az) / l) * off, z = run.path[i][1] + ((bx - ax) / l) * off, y = at(...run.path[i]), u = Math.round((x - X0) / CELL) + Math.round((z - Z0) / CELL) * N
+        // Not on or beside another run, a trail or another station.
+        if (runs.some((r) => r.best[u] < p.off - 5) || [...links, ...trails].some((t) => t.path.some((q) => hypot(q[0] - x, q[1] - z) < flat + 8)) || pads.some((q) => hypot(q.x - x, q.z - z) < 70)) continue
+        let rough = 0, n = 0
+        for (let a = -flat - 24; a <= flat + 24; a += 8) for (let b = -flat - 24; b <= flat + 24; b += 8) if (hypot(a, b) < flat + 24) {
+          rough += abs(at(x + a, z + b) - y)
+          n++
+        }
+        const cost = rough / n + abs(k) * 0.12 + (side === p.side ? 0 : 1)
+        if (!spot || cost < spot[0]) spot = [cost, x, z, y, where, side]
+      }
+      if (!spot) throw new Error(`${lift.name}: no room for a station beside ${run.name}`)
+      p.at = Math.round(spot[4] * 1000) / 1000
+      p.side = spot[5]
+      console.log('station', lift.name, end, 'at', p.at, 'side', p.side, 'uneven', spot[0].toFixed(1) + ' m')
+    }
+    pads.push({ x: spot[1], z: spot[2], y: spot[3], flat })
+  }
+}
+for (const s of pads) {
+  if (hypot(s.x, s.z) < 60) continue // the square is level
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const d = hypot(X0 + i * CELL - s.x, Z0 + j * CELL - s.z), k = j * N + i
+    if (d > s.flat + 60) continue
+    let run = 1e9
+    for (const r of runs) run = min(run, r.best[k])
+    h[k] = mix(h[k], s.y, smooth(s.flat + 58, s.flat, d) * smooth(1, 10, run))
+  }
 }
 
 // One light smoothing pass removes single-cell spikes.
@@ -665,7 +795,7 @@ writeFileSync(new URL('../dist/world/resort.json', import.meta.url), JSON.string
   trails: trails.map((t) => ({ name: t.name, path: t.path.map((p) => p.map(r1)) })),
   links: links.map((t) => ({ name: t.name, path: t.path.map((p) => p.map(r1)) })),
   lifts,
-  runs: runs.map((r) => ({ n: r.n, name: r.name, colour: r.colour, from: r.from, snow: r.snow, drops: r.drops?.map(([a, b, side]) => [a * 8, b * 8, side]), path: r.path.filter((_, i, a) => i % 2 === 0 || i === a.length - 1).map((p) => p.map(r1)),
+  runs: runs.map((r) => ({ n: r.n, name: r.name, colour: r.colour, from: r.from, snow: r.snow, drops: r.edge.map(([a, b, side]) => [a * 8, b * 8, side]), path: r.path.filter((_, i, a) => i % 2 === 0 || i === a.length - 1).map((p) => p.map(r1)),
     width: r.width.filter((_, i, a) => i % 2 === 0 || i === a.length - 1).map(r1) })),
 }))
 
@@ -682,7 +812,7 @@ for (const r of runs) {
     up += max(0, ys[i] - ys[i - 1])
   }
   console.log(r.name.padEnd(20), r.colour.padEnd(6), Math.round(l) + ' m', 'drop ' + Math.round(ys[0] - ys.at(-1)),
-    'mean ' + ((ys[0] - ys.at(-1)) / l * 100).toFixed(0) + '%', 'max ' + (steep * 100).toFixed(0) + '%', 'uphill ' + up.toFixed(1), 'drops ' + (r.drops?.length || 0))
+    'mean ' + ((ys[0] - ys.at(-1)) / l * 100).toFixed(0) + '%', 'max ' + (steep * 100).toFixed(0) + '%', 'uphill ' + up.toFixed(1), 'edges ' + r.edge.length, 'raised ' + Math.round(min(...r.off)) + ' to ' + Math.round(max(...r.off)) + ' m')
 }
 
 // Optional shaded preview.

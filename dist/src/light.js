@@ -1,5 +1,6 @@
 // The light everything shares: sun, blue skylight, haze, shadows and the way snow scatters light.
 import * as T from 'three'
+import { PostFx } from './postfx.js'
 
 const v3 = () => ({ value: new T.Vector3() })
 // Every material points at these same objects, so changing one changes the whole scene.
@@ -66,14 +67,20 @@ void hazeAt(vec3 pos, out vec3 through, out vec3 air) {
   through = exp(-depth * vec3(0.72, 1.0, 1.42));
   air = skyColor(normalize(vec3(d.x, max(d.y, 0.0) * 0.5 + 0.015, d.z))) * (1.0 - through);
 }
+// The panorama (backdrop.js) wants to know how far off everything is (km).
+#ifdef LITE
+#define AWAY(p) distance(cameraPosition, p) * 0.001
+#else
+#define AWAY(p) 1.0
+#endif
 vec3 haze(vec3 col, vec3 pos) { vec3 through, air; hazeAt(pos, through, air); return col * through + air; }
 `
 export const SHADOW = /* glsl */ `
 vec2 worldUv(vec2 p) { return (p - vec2(-4096.0, -6400.0)) / 8192.0 + 0.5 / 1024.0; }
-float sunMap(sampler2DShadow map, mat4 m, vec3 p, float soft, out float inside) {
+float sunMap(sampler2DShadow map, mat4 m, vec3 p, float soft, float rim, out float inside) {
   vec3 q = (m * vec4(p, 1.0)).xyz;
   vec2 e = abs(q.xy - 0.5);
-  inside = 1.0 - smoothstep(0.42, 0.495, max(e.x, e.y));
+  inside = 1.0 - smoothstep(rim, 0.495, max(e.x, e.y));
   if (inside <= 0.0 || q.z > 1.0) return 1.0;
   float a = hash21(gl_FragCoord.xy) * 6.283, s = 0.0;
   mat2 r = mat2(cos(a), sin(a), -sin(a), cos(a));
@@ -87,7 +94,8 @@ float sunMap(sampler2DShadow map, mat4 m, vec3 p, float soft, out float inside) 
   s += texture(map, vec3(q.xy, q.z));
   return s * 0.2;
 }
-// Sunlight reaching a point: nearby things, distant trees, then whole mountains.
+// Sunlight reaching a point: nearby things, distant trees, then whole mountains. One gives way to the
+// other over many metres, as the shadows in them differ a little.
 float sunlight(vec3 p, vec3 n) {
   float near, far, base = 0.0;
   float shade = texture2D(uShade, worldUv(p.xz)).r * (1.0 - 0.93 * uCloud);
@@ -95,10 +103,15 @@ float sunlight(vec3 p, vec3 n) {
   #ifdef FAR
     float a = 1.0; near = 0.0;
   #else
-    float a = sunMap(uShadowNear, uNear, p + n * 0.035, 0.00085, near);
+    #ifdef LITE
+      // The map is coarser: blur as many of its dots, and keep clear of the ground by as many.
+      float dot1 = 1.0 / float(textureSize(uShadowNear, 0).x), a = sunMap(uShadowNear, uNear, p + n * 20.0 * dot1, 0.65 * dot1, 0.3, near);
+    #else
+      float a = sunMap(uShadowNear, uNear, p + n * 0.035, 0.00085, 0.3, near);
+    #endif
   #endif
   if (near >= 1.0) return a * shade;
-  float b = sunMap(uShadowFar, uFar, p + n * 0.6, 0.0013, far);
+  float b = sunMap(uShadowFar, uFar, p + n * 0.6, 0.0013, 0.42, far);
   float s = mix(1.0, mix(b, a, near), max(far, near));
   if (far <= 0.0) s = 1.0;
   return s * shade;
@@ -159,7 +172,13 @@ float crystals(vec2 p, float px, vec3 n, vec3 view, out vec3 tilt, out float gra
   tilt = vec3(0.0);
   float level = log2(max(px * 2.4, 0.0045)), f = fract(level), s = exp2(floor(level));
   vec3 a = vec3(0.0), b = vec3(0.0);
-  float x = crystalLayer(p, s, n, h, 0.42, a), y = crystalLayer(p + 13.7, s * 2.0, n, h, 0.42, b);
+  #ifdef LITE
+    // Two sizes of crystals only where one gives way to the other.
+    f = smoothstep(0.3, 0.7, f);
+    float x = f < 1.0 ? crystalLayer(p, s, n, h, 0.42, a) : 0.0, y = f > 0.0 ? crystalLayer(p + 13.7, s * 2.0, n, h, 0.42, b) : 0.0;
+  #else
+    float x = crystalLayer(p, s, n, h, 0.42, a), y = crystalLayer(p + 13.7, s * 2.0, n, h, 0.42, b);
+  #endif
   tilt = mix(a, b, f);
   grain = tilt.x + tilt.z;
   return mix(x, y, f);
@@ -173,7 +192,8 @@ class ShadowMap {
     this.half = half
     this.camera = new T.OrthographicCamera(-half, half, half, -half, 1, depth)
     this.depth = depth
-    this.target = new T.WebGLRenderTarget(size, size, { depthBuffer: true })
+    // Only the depth counts, but there has to be a colour too: the smallest there is.
+    this.target = new T.WebGLRenderTarget(size, size, { depthBuffer: true, format: T.RedFormat, magFilter: T.NearestFilter, minFilter: T.NearestFilter })
     this.target.depthTexture = new T.DepthTexture(size, size, T.UnsignedIntType)
     this.target.depthTexture.compareFunction = T.LessEqualCompare
     this.target.depthTexture.magFilter = this.target.depthTexture.minFilter = T.LinearFilter
@@ -196,7 +216,7 @@ class ShadowMap {
   }
 }
 
-const SKY_FRAGMENT = COMMON + /* glsl */ `
+export const SKY = COMMON + /* glsl */ `
 varying vec3 vDir;
 #ifdef LITE
 #define OCTAVES 3
@@ -205,8 +225,7 @@ varying vec3 vDir;
 #endif
 float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < OCTAVES; i++) { s += a * vnoise(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p; a *= 0.5; } return s; }
 uniform float uStars;
-void main() {
-  vec3 d = normalize(vDir);
+vec3 sky(vec3 d) {
   vec3 c = skyColor(d);
   float s = max(dot(d, uSunDir), 0.0);
   // High, combed-out cirrus, brightest towards the sun.
@@ -223,8 +242,9 @@ void main() {
     c += uStars * step(0.9972, hash21(cell)) * (0.5 + 0.5 * sin(uTime * 2.0 + cell.x)) * smoothstep(0.05, 0.35, d.y) * (1.0 - uCloud);
   }
   c += uSunColor * smoothstep(0.99955, 0.99975, dot(d, uSunDir)) * 9.0 * (1.0 - uCloud);
-  gl_FragColor = vec4(c, 1.0);
+  return c;
 }`
+const SKY_FRAGMENT = SKY + 'void main() { gl_FragColor = vec4(sky(normalize(vDir)), 60.0); }'
 
 const quad = new T.Mesh(new T.PlaneGeometry(2, 2))
 quad.frustumCulled = false
@@ -240,11 +260,30 @@ export function pass(renderer, material, target, clear = false) {
 }
 export const screenMaterial = (fragmentShader, uniforms, more = {}) => new T.ShaderMaterial({ vertexShader: FULL, fragmentShader: 'precision highp float; varying vec2 vUv;\n' + fragmentShader, uniforms, depthTest: false, depthWrite: false, ...more })
 
+// Copy what was just drawn into `from` to a spot in another picture. Drawing straight into a corner of
+// a large picture costs a phone far more: it fetches and stores all of it, each time.
+export function paste(renderer, from, to, x, y, w = from.width, h = from.height, x0 = 0, y0 = 0) {
+  const gl = renderer.getContext()
+  renderer.setRenderTarget(from)
+  renderer.state.bindTexture(gl.TEXTURE_2D, renderer.properties.get(to.texture).__webglTexture)
+  gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, x, y, x0, y0, w, h)
+}
+// What is in the depth buffer won't be needed again, so it need not be stored.
+export function forgetDepth(renderer) {
+  const gl = renderer.getContext()
+  gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.DEPTH_ATTACHMENT])
+}
+
+const _a = new T.Vector3(), _b = new T.Vector3()
+
 export class Stage {
   constructor(canvas, quality) {
-    const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' })
+    const ask = { antialias: false, alpha: false, depth: false, stencil: false }, gl = canvas.getContext('webgl2', { ...ask, powerPreference: 'high-performance' }) || canvas.getContext('webgl2', ask)
     if (!gl) throw new Error('WebGL 2 is unavailable')
+    // Without these there is no way to draw light brighter than white.
+    if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) throw new Error('WebGL cannot draw into float pictures here')
     this.quality = quality
+    this.level = 0
     this.renderer = new T.WebGLRenderer({ canvas, context: gl })
     this.renderer.info.autoReset = false
     this.renderer.autoClear = false
@@ -265,8 +304,20 @@ export class Stage {
     this.sky.frustumCulled = false
     this.sky.renderOrder = 30 // last, and only where nothing else is
     this.scene.add(this.sky)
+    this.distant = new T.Scene() // casts shadows in the wide map and nothing else
+    this.distant.matrixWorldAutoUpdate = false
+    // What is to be drawn now, by layer. Most chunks of the scene are hidden, and going through all
+    // of them for every pass takes longer than drawing the rest.
+    this.lists = [[], [], []]
+    this.view = new T.Scene()
+    this.view.matrixWorldAutoUpdate = false
+    this.moving = [] // things with a position that changes
+    this.known = 0
     this.casters = [] // { mesh, near: material, far: material }
+    this.casting = []
+    this.before = []
     this.farAt = new T.Vector3(1e9, 0, 0)
+    this.postfx = new PostFx(quality)
     this.#post()
   }
 
@@ -278,43 +329,110 @@ export class Stage {
     for (const m of all) if (m) m.defines = { ...m.defines, LITE: 1 }
   }
 
+  // Draws everything there is once, seen or not, so that all shaders and shapes are ready
+  // before you set off. Otherwise each would hold the game up when it first comes into view.
+  warm() {
+    const { scene, distant, renderer } = this, back = []
+    this.warming = true
+    this.camera.layers.enableAll()
+    // Some shadows are cast by simpler stand-ins, which are in no scene.
+    const apart = this.casters.map((c) => c.mesh).filter((m) => !m.parent)
+    for (const s of [scene, distant, ...apart]) s.traverse((o) => {
+      if (!o.isMesh && !o.isPoints) return
+      const g = o.geometry, was = [o.visible, o.frustumCulled, o.count, g.instanceCount, g.drawRange.count]
+      back.push(() => ([o.visible, o.frustumCulled] = was, o.isInstancedMesh && (o.count = was[2]), g.isInstancedBufferGeometry && (g.instanceCount = was[3]), (g.drawRange.count = was[4])))
+      o.visible = true
+      o.frustumCulled = false
+      if (o.isInstancedMesh) o.count = Math.max(1, o.count)
+      if (g.isInstancedBufferGeometry) g.instanceCount = Math.max(1, g.instanceCount)
+      if (!g.drawRange.count) g.drawRange.count = 3
+    })
+    this.staleSun = true
+    this.draw(this.camera.position.clone(), 0.2)
+    renderer.getContext().readPixels(0, 0, 1, 1, 6408, 5121, new Uint8Array(4)) // wait until it is done
+    for (const f of back) f()
+    this.camera.layers.set(0)
+    this.staleSun = true
+    this.warming = false
+  }
+
+  // Go through the scene once, for all the passes of this frame.
+  #sift() {
+    const { scene, lists, warming } = this, all = scene.children
+    if (all.length !== this.known) scene.updateMatrixWorld(true)
+    else for (const o of this.moving) if (o.visible) o.updateMatrixWorld()
+    this.known = all.length
+    for (const l of lists) l.length = 0
+    for (const o of all) {
+      if (!o.visible) continue
+      const { mask } = o.layers
+      if (mask & 1 || warming) lists[0].push(o)
+      if (mask & 2) lists[1].push(o)
+      if (mask & 4) lists[2].push(o)
+    }
+  }
+  // Draw only these.
+  render(list, camera) {
+    this.view.children = list
+    this.renderer.render(this.view, camera)
+  }
+
   // Register something that casts shadows, with the materials to use in each map.
-  cast(mesh, near, far) {
-    this.casters.push({ mesh, near, far })
+  // `broad`: the first so many corners are enough for a shadow.
+  cast(mesh, near, far, broad = Infinity) {
+    this.casters.push({ mesh, near, far, broad })
+    for (const m of [near, far]) if (m) m.colorWrite = false
     return mesh
   }
 
   #post() {
-    this.scenePass = { tScene: { value: null }, tBloom: { value: null }, tRays: { value: null }, uSun: { value: new T.Vector3() }, uSpeed: { value: 0 }, uExposure: { value: 1 }, uTime: U.uTime, uFlash: { value: 0 }, uWarm: { value: new T.Vector3(1, 1, 1) }, uTint: { value: new T.Vector3(1, 1, 1) } }
-    this.bright = screenMaterial(`uniform sampler2D tScene; uniform float uExposure;
-      void main() { vec2 e = 1.0 / vec2(textureSize(tScene, 0)); vec3 c = vec3(0.0);
-        for (int i = 0; i < 4; i++) { vec3 s = min(texture2D(tScene, vUv + e * (vec2(i % 2, i / 2) * 2.0 - 1.0)).rgb * uExposure, vec3(14.0)); c += s / (1.0 + 0.22 * max(s.r, max(s.g, s.b))); }
-        c *= 0.25; float l = max(c.r, max(c.g, c.b)); gl_FragColor = vec4(c * smoothstep(0.92, 1.9, l), 1.0); }`, { tScene: this.scenePass.tScene, uExposure: this.scenePass.uExposure })
-    this.down = screenMaterial(`uniform sampler2D tIn; void main() { vec2 e = 1.0 / vec2(textureSize(tIn, 0)); vec3 c = texture2D(tIn, vUv).rgb * 4.0;
-        c += texture2D(tIn, vUv + e).rgb + texture2D(tIn, vUv - e).rgb + texture2D(tIn, vUv + vec2(e.x, -e.y)).rgb + texture2D(tIn, vUv + vec2(-e.x, e.y)).rgb; gl_FragColor = vec4(c / 8.0, 1.0); }`, { tIn: { value: null } })
-    this.up = screenMaterial(`uniform sampler2D tIn; void main() { vec2 e = 1.0 / vec2(textureSize(tIn, 0)); vec3 c = vec3(0.0);
-        c += texture2D(tIn, vUv + vec2(-2.0, 0.0) * e).rgb + texture2D(tIn, vUv + vec2(2.0, 0.0) * e).rgb + texture2D(tIn, vUv + vec2(0.0, 2.0) * e).rgb + texture2D(tIn, vUv + vec2(0.0, -2.0) * e).rgb;
-        c += 2.0 * (texture2D(tIn, vUv + e).rgb + texture2D(tIn, vUv - e).rgb + texture2D(tIn, vUv + vec2(e.x, -e.y)).rgb + texture2D(tIn, vUv + vec2(-e.x, e.y)).rgb); gl_FragColor = vec4(c / 12.0, 1.0); }`, { tIn: { value: null } }, { blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneFactor, transparent: true })
-    this.rays = screenMaterial(`uniform sampler2D tIn; uniform vec3 uSun; void main() { vec3 c = vec3(0.0); vec2 p = vUv, s = (uSun.xy - vUv) / 26.0; float w = 1.0;
-        for (int i = 0; i < 26; i++) { p += s; c += texture2D(tIn, p).rgb * w; w *= 0.945; } gl_FragColor = vec4(c / 16.0 * uSun.z, 1.0); }`, { tIn: { value: null }, uSun: this.scenePass.uSun })
-    this.final = screenMaterial(`uniform sampler2D tScene, tBloom, tRays; uniform float uSpeed, uExposure, uTime, uFlash; uniform vec3 uSun, uTint;
+    this.scenePass = { tScene: { value: null }, tBloom: { value: null }, tRays: { value: null }, uSun: { value: new T.Vector3() }, uSpeed: { value: 0 }, uExposure: { value: 1 }, uPart: { value: new T.Vector2(1, 1) }, uGlow: { value: new T.Vector2(1, 1) }, uShaft: { value: new T.Vector2(1, 1) }, uTime: U.uTime, uFlash: { value: 0 }, uWarm: { value: new T.Vector3(1, 1, 1) }, uTint: { value: new T.Vector3(1, 1, 1) } }
+    // One broken pixel (not a number, or endless) would spread through the glow over the whole picture
+    // for a frame.
+    const SOUND = 'vec3 sound(vec3 c) { return vec3(c.r >= 0.0 ? min(c.r, 14.0) : 0.0, c.g >= 0.0 ? min(c.g, 14.0) : 0.0, c.b >= 0.0 ? min(c.b, 14.0) : 0.0); }\n'
+    this.bright = screenMaterial(SOUND + `uniform sampler2D tScene; uniform float uExposure; uniform vec2 uPart;
+      void main() { vec2 e = 1.0 / vec2(textureSize(tScene, 0)), at = min(vUv * uPart, uPart - 1.5 * e); vec3 c = vec3(0.0);
+        for (int i = 0; i < 4; i++) { vec3 s = sound(texture2D(tScene, at + e * (vec2(i % 2, i / 2) * 2.0 - 1.0)).rgb * uExposure); c += s / (1.0 + 0.22 * max(s.r, max(s.g, s.b))); }
+        c *= 0.25; float l = max(c.r, max(c.g, c.b)); gl_FragColor = vec4(c * smoothstep(0.92, 1.9, l), 1.0); }`, { tScene: this.scenePass.tScene, uExposure: this.scenePass.uExposure, uPart: this.scenePass.uPart })
+    // Only the part of a picture that is in use may be read (uIn): what lies beyond it is old.
+    const READ = 'uniform sampler2D tIn; uniform vec2 uIn; vec2 e; vec3 at(vec2 p) { return texture2D(tIn, min(p, uIn - 0.5 * e)).rgb; } '
+    this.down = screenMaterial(READ + `void main() { e = 1.0 / vec2(textureSize(tIn, 0)); vec2 p = vUv * uIn; vec3 c = at(p) * 4.0;
+        c += at(p + e) + at(p - e) + at(p + vec2(e.x, -e.y)) + at(p + vec2(-e.x, e.y)); gl_FragColor = vec4(c / 8.0, 1.0); }`, { tIn: { value: null }, uIn: { value: null } })
+    this.up = screenMaterial(READ + `void main() { e = 1.0 / vec2(textureSize(tIn, 0)); vec2 p = vUv * uIn; vec3 c = vec3(0.0);
+        c += at(p + vec2(-2.0, 0.0) * e) + at(p + vec2(2.0, 0.0) * e) + at(p + vec2(0.0, 2.0) * e) + at(p + vec2(0.0, -2.0) * e);
+        c += 2.0 * (at(p + e) + at(p - e) + at(p + vec2(e.x, -e.y)) + at(p + vec2(-e.x, e.y))); gl_FragColor = vec4(c / 12.0, 1.0); }`, { tIn: { value: null }, uIn: { value: null } }, { blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneFactor, transparent: true })
+    this.rays = screenMaterial(READ + `uniform vec3 uSun; void main() { vec3 c = vec3(0.0); vec2 p = vUv, s = (uSun.xy - vUv) / 26.0; float w = 1.0; e = 1.0 / vec2(textureSize(tIn, 0));
+        for (int i = 0; i < 26; i++) { p += s; c += at(p * uIn) * w; w *= 0.945; } gl_FragColor = vec4(c / 16.0 * uSun.z, 1.0); }`, { tIn: { value: null }, uIn: { value: null }, uSun: this.scenePass.uSun })
+    this.final = screenMaterial(SOUND + `uniform sampler2D tScene, tBloom, tRays; uniform float uSpeed, uExposure, uTime, uFlash; uniform vec3 uSun, uTint; uniform vec2 uPart, uGlow, uShaft;
+      vec3 soft(sampler2D t, vec2 part) { return texture2D(t, min(vUv * part, part - 0.5 / vec2(textureSize(t, 0)))).rgb; }
+      vec3 scene(vec2 uv) { return sound(texture2D(tScene, min(uv * uPart, uPart - 0.5 / vec2(textureSize(tScene, 0)))).rgb); }
       float h(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+      float film(float x) { x = max(x, 0.0); float a = x * (x * 2.35 + 0.08), b = x * (x * 2.18 + 0.62) + 0.16; return clamp(a / b, 0.0, 1.0); }
       vec3 film(vec3 x) { x = max(x, 0.0); vec3 a = x * (x * 2.35 + 0.08), b = x * (x * 2.18 + 0.62) + 0.16; return clamp(a / b, 0.0, 1.0); }
       void main() {
         vec2 c = vUv - 0.5; vec3 col;
+        #ifdef LITE
+        col = scene(vUv) * uExposure;
+        if (uGlow.x > 0.0) col += soft(tBloom, uGlow) * 0.11;
+        #else
         float blur = uSpeed * dot(c, c);
-        if (blur > 0.0004) { col = vec3(0.0); for (int i = 0; i < 6; i++) col += texture2D(tScene, vUv - c * blur * (float(i) + h(gl_FragCoord.xy)) / 6.0).rgb; col /= 6.0; }
-        else col = texture2D(tScene, vUv).rgb;
-        col = col * uExposure + texture2D(tBloom, vUv).rgb * 0.11 + texture2D(tRays, vUv).rgb * 0.26;
+        if (blur > 0.0004) { col = vec3(0.0); for (int i = 0; i < 6; i++) col += scene(vUv - c * blur * (float(i) + h(gl_FragCoord.xy)) / 6.0); col /= 6.0; }
+        else col = scene(vUv);
+        col = col * uExposure + soft(tBloom, uGlow) * 0.11 + soft(tRays, uShaft) * 0.26;
+        #endif
         col *= uTint;
-        col = film(col);
+        // Brightness goes through the curve and takes the colour along, so that a low sun stays gold where
+        // each colour on its own would bleach. Only the very brightest turns a warm white.
+        float peak = mix(dot(col, vec3(0.2126, 0.7152, 0.0722)), max(col.r, max(col.g, col.b)), 0.5) + 1e-5, y = film(peak);
+        vec3 hue = mix(col / peak, vec3(1.006, 0.995, 0.975), smoothstep(0.62, 0.98, y) * 0.72);
+        col = mix(hue * y, film(col), 0.5);
         float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = mix(vec3(l), col, 1.16);
+        col = max(mix(vec3(l), col, 1.12) + vec3(-0.004, 0.0, 0.013) * (1.0 - l) * (1.0 - l), 0.0);
         col *= 1.0 - 0.42 * dot(c, c);
         col = mix(col, vec3(0.96, 0.98, 1.0), uFlash);
         col = mix(col * 12.92, 1.055 * pow(max(col, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, col));
         gl_FragColor = vec4(col + (h(gl_FragCoord.xy + fract(uTime)) - 0.5) / 255.0, 1.0);
-      }`, this.scenePass)
+      }`, this.scenePass, this.quality.lite ? { defines: { LITE: 1 } } : {})
   }
 
   // How many pixels are drawn for each one of the page, if a picture may have so many in all.
@@ -322,23 +440,56 @@ export class Stage {
     return Math.min(devicePixelRatio || 1, this.quality.ratio, Math.sqrt(pixels / (w * h)))
   }
   size(w, h) {
-    const q = this.quality, ratio = this.ratio(w, h, q.pixels)
+    // An embedded or hidden page can be 0 pixels wide for a moment.
+    w = Math.max(16, w || 0)
+    h = Math.max(16, h || 0)
+    const q = this.quality, ratio = this.ratio(w, h, q.most), now = [w, h, ratio].join()
+    if (now === this.sized) return
+    this.sized = now
     this.renderer.setPixelRatio(ratio)
     this.renderer.setSize(w, h, false)
     this.camera.aspect = w / h
-    this.main?.dispose()
-    for (const t of this.chain || []) t.dispose()
+    this.camera.updateProjectionMatrix()
+    for (const t of [this.main, this.shaft, ...(this.chain || [])]) t?.dispose()
     const W = Math.round(w * ratio), H = Math.round(h * ratio), half = { type: T.HalfFloatType, depthBuffer: false }
-    this.pixels = H
     this.main = new T.WebGLRenderTarget(W, H, { type: T.HalfFloatType, samples: q.samples })
+    // The effects read the depth of the picture, so it has to be kept.
+    if (this.postfx.on) {
+      this.main.depthTexture = new T.DepthTexture(W, H, T.UnsignedIntType)
+      this.postfx.setSize(W, H)
+    } else this.postfx.dispose()
     // The glow starts from a picture half the size, or a quarter where every pixel counts.
     const from = q.lite ? 2 : 1
-    this.chain = Array.from({ length: 7 - from }, (_, i) => new T.WebGLRenderTarget(Math.max(2, W >> (i + from)), Math.max(2, H >> (i + from)), half))
-    this.shaft = new T.WebGLRenderTarget(Math.max(2, W >> 2), Math.max(2, H >> 2), half)
+    this.chain = Array.from({ length: q.lite ? 3 : 6 }, (_, i) => new T.WebGLRenderTarget(Math.max(2, W >> (i + from)), Math.max(2, H >> (i + from)), half))
+    this.shaft = q.lite ? null : new T.WebGLRenderTarget(Math.max(2, W >> 2), Math.max(2, H >> 2), half)
+    this.sharpen(w, h, q.pixels)
+  }
+  // Draw only so many pixels, in a corner of the picture that is there already: making a new one
+  // for every change would hold the game up. Returns the share of all pixels.
+  sharpen(w, h, pixels) {
+    const { width, height } = this.main, k = Math.min(1, this.ratio(w, h, pixels) / this.ratio(w, h, this.quality.most)), W = Math.round(width * k), H = Math.round(height * k)
+    this.main.viewport.set(0, 0, W, H)
+    this.scenePass.uPart.value.set(W / width, H / height)
+    // The glow uses the same part of its pictures.
+    for (const t of [this.shaft, ...this.chain]) {
+      if (!t) continue
+      const a = Math.max(1, Math.round(t.width * k)), b = Math.max(1, Math.round(t.height * k))
+      t.viewport.set(0, 0, a, b)
+      t.used = new T.Vector2(a / t.width, b / t.height)
+    }
+    if (this.shaft) this.scenePass.uShaft.value = this.shaft.used
+    this.pixels = H
+    this.drawn = [W, H]
+    return (W * H) / (width * height)
   }
 
+  #forget() {
+    const gl = this.renderer.getContext()
+    gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.COLOR_ATTACHMENT0])
+  }
   #shadows(focus) {
-    const r = this.renderer, move = this.farAt.distanceTo(focus) > 30 || this.staleSun
+    const r = this.renderer, move = this.farAt.distanceTo(focus) > (this.quality.lite ? 60 : 30) || this.staleSun
+    this.busy = move // enough to do in this frame
     const maps = [[this.near, 'near']]
     this.near.aim(focus)
     if (move) {
@@ -347,60 +498,72 @@ export class Stage {
       this.staleSun = false
       maps.push([this.far, 'far'])
     }
-    const hidden = [], shown = new Set()
-    this.scene.traverse((o) => {
-      if ((o.isMesh || o.isPoints || o.isLine) && o.visible) {
-        hidden.push([o, o.material])
-        shown.add(o)
-        o.visible = false
-      }
-    })
-    const casters = this.casters.filter((c) => c.shadowOnly || shown.has(c.mesh))
     for (const [map, key] of maps) {
-      for (const c of casters) {
-        c.mesh.visible = !!c[key]
-        if (c[key]) c.mesh.material = c[key]
+      const list = this.casting, back = this.before, wide = map.camera.right * 1.5
+      list.length = back.length = 0
+      for (let k = 0; k < this.casters.length; k++) {
+        const c = this.casters[k], { mesh } = c
+        // `aside`: its shadow falls somewhere else (see lifts.js).
+        if (!c[key] || !mesh.visible || (key === 'near' && mesh.userData.aside && !this.warming)) continue
+        list.push(mesh)
+        back.push(mesh.material, mesh.geometry.drawRange.count)
+        mesh.material = c[key]
+        if (mesh.geometry.drawRange.count > c.broad) mesh.geometry.drawRange.count = c.broad
       }
+      if (key === 'far')
+        for (const m of this.distant.children) {
+          const { center, radius } = m.geometry.boundingSphere
+          if (this.warming || Math.hypot(center.x - focus.x, center.z - focus.z) < radius + wide) list.push(m)
+        }
       r.setRenderTarget(map.target)
-      r.clear()
-      r.render(this.scene, map.camera)
-    }
-    for (const c of casters) c.mesh.visible = false
-    for (const [o, m] of hidden) {
-      o.visible = true
-      o.material = m
+      this.#forget() // no need to fetch the old colour, nor to keep the new one
+      r.clear(false, true, false)
+      this.render(list, map.camera)
+      this.#forget()
+      for (let k = 0; k < back.length; k += 2) {
+        list[k / 2].material = back[k]
+        list[k / 2].geometry.drawRange.count = back[k + 1]
+      }
     }
   }
 
   draw(focus, speed) {
     const r = this.renderer, cam = this.camera
-    r.info.reset()
     cam.updateMatrixWorld()
-    this.scene.updateMatrixWorld()
+    this.#sift()
     U.uPixel.value = (2 * Math.tan((cam.fov * Math.PI) / 360)) / this.pixels
     this.#shadows(focus)
+    this.panorama?.() // needs the shadows
     r.setRenderTarget(this.main)
     r.clear()
-    r.render(this.scene, cam)
-    const sun = U.uSunDir.value.clone().multiplyScalar(1000).add(cam.position).project(cam), facing = cam.getWorldDirection(new T.Vector3()).dot(U.uSunDir.value)
+    this.render(this.lists[0], cam)
+    if (!this.quality.samples && !this.postfx.on) forgetDepth(r) // three.js does it itself for smoothed pictures
+    const sun = _a.copy(U.uSunDir.value).multiplyScalar(1000).add(cam.position).project(cam), facing = cam.getWorldDirection(_b).dot(U.uSunDir.value)
     const s = this.scenePass
     s.uSun.value.set(sun.x * 0.5 + 0.5, sun.y * 0.5 + 0.5, Math.max(0, Math.min(1, facing * 2 - 0.5)) * (1 - U.uCloud.value))
-    s.tScene.value = this.main.texture
+    s.tScene.value = this.postfx.on && this.level < 2 ? this.postfx.run(r, this.main, cam) : this.main.texture
     s.uSpeed.value = speed
-    pass(r, this.bright, this.chain[0])
+    if (this.level >= 2) {
+      // Keep the same final shader and never sample a previous frame's glow.
+      s.tBloom.value = null
+      s.uGlow.value.set(0, 0)
+      pass(r, this.final, null)
+      return
+    }
     const { chain } = this, last = chain.length - 1
-    for (let i = 1; i <= last; i++) {
-      this.down.uniforms.tIn.value = this.chain[i - 1].texture
-      pass(r, this.down, this.chain[i])
+    s.uGlow.value.copy(chain[0].used)
+    // What a picture held before is of no use, except where the glow is added up.
+    const from = (material, source, target, fresh) => {
+      material.uniforms.tIn.value = source.texture
+      material.uniforms.uIn.value = source.used
+      pass(r, material, target, fresh)
     }
-    this.rays.uniforms.tIn.value = chain[last - 3].texture
-    pass(r, this.rays, this.shaft)
-    for (let i = last; i > 0; i--) {
-      this.up.uniforms.tIn.value = this.chain[i].texture
-      pass(r, this.up, this.chain[i - 1])
-    }
-    s.tBloom.value = this.chain[0].texture
-    s.tRays.value = this.shaft.texture
+    pass(r, this.bright, chain[0], true)
+    for (let i = 1; i <= last; i++) from(this.down, chain[i - 1], chain[i], true)
+    if (this.shaft) from(this.rays, chain[2], this.shaft, true)
+    for (let i = last; i > 0; i--) from(this.up, chain[i], chain[i - 1], false)
+    s.tBloom.value = chain[0].texture
+    if (this.shaft) s.tRays.value = this.shaft.texture
     pass(r, this.final, null)
   }
 }

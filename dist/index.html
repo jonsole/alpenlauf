@@ -4,14 +4,14 @@
     <meta charset="utf-8" />
     <title>Alpenlauf</title>
     <meta name="claude:search" content="Alpenlauf is an open world skiing game in the browser. Ski twelve pistes, forest trails and deep powder on four mountains that all lead down to one village, ride gondolas, chairlifts and button lifts back up, and do tricks in the snow park. Snow holds your tracks, weather changes from sunshine to snowstorm, and some runs are lit at night. A 3D winter sports and downhill ski game." />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#0f2a43" />
     <meta name="build" content="dev" />
     <link rel="stylesheet" href="style.css" />
     <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
   </head>
   <body data-mode="lobby">
-    <canvas id="view" aria-label="The ski area"></canvas>
+    <canvas id="view" tabindex="-1" aria-label="The ski area"></canvas>
     <div id="fade"></div>
 
     <div id="cover">
@@ -23,6 +23,7 @@
       <p class="name">Alpenlauf</p>
       <p id="loading" role="status">Loading</p>
       <div class="track"><i id="bar"></i></div>
+      <button id="retry" class="sign" hidden>Try again</button>
     </div>
 
     <main id="lobby">
@@ -58,17 +59,17 @@
     <div id="result" role="status"></div>
     <button id="prompt" class="sign"></button>
 
-    <div id="pads" aria-hidden="true">
-      <span id="thumb">Drag to steer</span>
+    <div id="pads" role="group" aria-label="Skiing controls">
+      <span id="thumb" aria-hidden="true">Drag to steer</span>
       <button data-hold="sharp">Carve</button>
       <button data-hold="brake">Brake</button>
       <button data-hold="tuck">Tuck</button>
       <button data-hold="jump" class="main">Jump</button>
     </div>
 
-    <section id="pause" class="panel" aria-label="Paused">
+    <dialog id="pause" class="panel" aria-labelledby="pauseheading">
       <div class="card">
-        <h2>Paused</h2>
+        <h2 id="pauseheading">Paused</h2>
         <div class="row">
           <button id="resume" class="sign">Keep skiing</button>
           <button id="again" class="plain">Back to last safe spot</button>
@@ -81,8 +82,10 @@
           <div><dt>Camera</dt><dd><button id="viewname" class="quiet"></button></dd></div>
           <div><dt>Outfit</dt><dd><button id="outfit" class="quiet"></button></dd></div>
           <div><dt>Sound</dt><dd><button id="sound" class="quiet"></button></dd></div>
-          <div><dt>Frame times</dt><dd><button id="meter" class="quiet"></button></dd></div>
+          <div><dt id="meter-label">Frame times</dt><dd><button id="meter" class="quiet" aria-labelledby="meter-label meter"></button></dd></div>
+          <div><dt>Frames</dt><dd><button id="spare" class="quiet"></button></dd></div>
           <div class="broad"><dt>Graphics (lower runs smoother)</dt><dd><div class="tiers" role="group" aria-label="Graphics"><button data-tier="low">Low</button><button data-tier="medium">Medium</button><button data-tier="high">High</button></div></dd></div>
+          <div class="broad"><dt>Each setting on its own (higher costs more)</dt><dd id="gfx" class="gfx"></dd></div>
         </dl>
         <div id="frames" hidden>
           <table><caption>How smoothly it runs</caption><thead><tr><td></td><td>fps</td><td>Slowest</td><td>Game</td><td>Sharp</td></tr></thead><tbody id="sums"></tbody></table>
@@ -105,17 +108,22 @@
         </table>
         <p class="fine">A gamepad works too. The resort of Lauftal is invented. <a href="credits.html">Credits</a>. Build <span id="build"></span></p>
       </div>
-    </section>
+    </dialog>
 
-    <section id="map" class="panel" aria-label="Piste map">
+    <dialog id="gone" role="alertdialog" aria-labelledby="gonewhat">
+      <p id="gonewhat"><b>The picture was lost</b>Your device took back the graphics memory. The game starts again where you were.</p>
+      <button id="restart" class="sign">Start again</button>
+    </dialog>
+
+    <dialog id="map" class="panel" aria-label="Piste map" tabindex="-1">
       <div class="card">
         <header><h2>Lauftal</h2><p id="tally"></p><button id="closemap" class="plain">Close</button></header>
-        <div class="split">
+        <div class="split" tabindex="-1">
           <div id="sheet"><canvas id="chart" role="img" aria-label="Map of the runs and lifts"></canvas></div>
-          <div id="list"></div>
+          <div id="list" tabindex="-1"></div>
         </div>
       </div>
-    </section>
+    </dialog>
     <script>
       document.getElementById('build').textContent = document.querySelector('meta[name=build]').content
     </script>

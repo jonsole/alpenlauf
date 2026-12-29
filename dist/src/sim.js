@@ -58,7 +58,7 @@ function glide(p, input, world, dt, emit) {
   const flat = hypot(p.vx, p.vz),
     speed = hypot(p.vx, p.vy, p.vz)
   // In powder you stand up to your waist. With speed the skis float up, and every turn dives back in.
-  const deep = snow.type === 'powder' ? (0.45 + 0.65 * snow.deep) * mix(0.32, 1.16, snow.light ?? 0.75) * (1 - 0.7 * (snow.packed || 0)) : 0
+  const deep = snow.type === 'powder' ? (0.45 + 0.65 * snow.deep) * mix(0.66, 1.16, snow.light ?? 0.75) * (1 - 0.7 * (snow.packed || 0)) : 0
   p.sink = ease(p.sink, deep * (1 - 0.42 * smooth(3, 18, speed) + 0.18 * abs(p.edge) + 0.3 * p.landing), 5, dt)
   if (p.crash > 0) {
     // Sliding and rolling after a fall.
@@ -111,9 +111,15 @@ function glide(p, input, world, dt, emit) {
       p.vz *= keep
     }
     // Poling and skating on the flat.
-    p.skate = ease(p.skate, input.tuck && speed < 5.2 && slope < 0.16 ? 1 : 0, 6, dt)
-    if (p.skate > 0.1) {
-      const [fx, fz] = forward(p.yaw)
+    const [fx, fz] = forward(p.yaw), rise = -(fx * n[0] + fz * n[2]) / n[1]
+    // Uphill, step by step: slow, but no hollow is a trap.
+    const climbs = input.tuck && !input.brake && speed < 1.7 && rise > 0.03 && rise < 0.8
+    if (climbs) {
+      p.vx = ease(p.vx, fx * 1.4, 9, dt)
+      p.vz = ease(p.vz, fz * 1.4, 9, dt)
+    }
+    p.skate = ease(p.skate, climbs || (input.tuck && speed < 5.2 && slope < 0.16) ? 1 : 0, 6, dt)
+    if (p.skate > 0.1 && !climbs) {
       p.vx += fx * 3.4 * p.skate * dt
       p.vz += fz * 3.4 * p.skate * dt
     }
@@ -316,6 +322,7 @@ function add(p, points, name, emit) {
 
 // ---- Rails and boxes ----
 export const railY = (r, s) => mix(r.y0, r.y1, s / r.len) + r.arch * 4 * (s / r.len) * (1 - s / r.len)
+const railSlope = (r, s) => (r.y1 - r.y0 + 4 * r.arch * (1 - 2 * s / r.len)) / r.len
 function catchRail(p, world, emit) {
   const here = world.square?.(p.x, p.z)
   if (!here || p.vy > 1.5 || p.offRail > p.time) return false
@@ -334,7 +341,7 @@ function catchRail(p, world, emit) {
   return false
 }
 function slide(p, input, world, dt, emit) {
-  const g = p.rail, r = g.r, slope = (r.y1 - r.y0) / r.len
+  const g = p.rail, r = g.r, slope = railSlope(r, g.s)
   g.v += (-GRAVITY * slope - Math.sign(g.v) * 0.45) * dt
   g.s += g.v * dt
   p.grind += abs(g.v) * dt
@@ -343,10 +350,11 @@ function slide(p, input, world, dt, emit) {
   p.spin += p.edge * 4 * dt
   p.x = r.x0 + r.dx * g.s
   p.z = r.z0 + r.dz * g.s
-  p.y = railY(r, clamp(g.s, 0, r.len))
+  const along = clamp(g.s, 0, r.len)
+  p.y = railY(r, along)
   p.vx = r.dx * g.v
   p.vz = r.dz * g.v
-  p.vy = ((railY(r, clamp(g.s + 0.1, 0, r.len)) - railY(r, clamp(g.s - 0.1, 0, r.len))) / 0.2) * g.v
+  p.vy = railSlope(r, along) * g.v
   let pop = 0
   if (input.jump) p.crouch = min(1, p.crouch + dt * 2.4)
   else if (p.crouch > 0) pop = 2.6 + 2.6 * p.crouch
@@ -371,6 +379,8 @@ export function fall(p, emit, hit = 8) {
   emit('fall', { hit })
 }
 
+// Who lands on a rock or a roof slides off it, at most this far (m) in a step.
+const OUT = 0.3
 function collide(p, world, emit) {
   if (p.rail) return
   // The bridge has a railing on both sides.
@@ -390,9 +400,9 @@ function collide(p, world, emit) {
     if (p.y > t.y + t.h) continue
     const r = t.r + 0.32
     if (d < r) {
-      const nx = dx / (d || 1), nz = dz / (d || 1), into = -(p.vx * nx + p.vz * nz)
-      p.x = t.x + nx * r
-      p.z = t.z + nz * r
+      const nx = d ? dx / d : 1, nz = d ? dz / d : 0, into = -(p.vx * nx + p.vz * nz), push = min(r - d, OUT)
+      p.x += nx * push
+      p.z += nz * push
       if (into > 0) {
         p.vx += nx * into * 1.25
         p.vz += nz * into * 1.25
@@ -415,7 +425,7 @@ function collide(p, world, emit) {
     let nu = 0, nv = 0
     if (du < dv) nu = Math.sign(u) || 1
     else nv = Math.sign(v) || 1
-    const push = min(du, dv), nx = nu * c + nv * s, nz = -nu * s + nv * c, into = -(p.vx * nx + p.vz * nz)
+    const push = min(du, dv, OUT), nx = nu * c + nv * s, nz = -nu * s + nv * c, into = -(p.vx * nx + p.vz * nz)
     p.x += nx * push
     p.z += nz * push
     if (into > 0) {

@@ -3,6 +3,8 @@
 import * as T from 'three'
 import { U, COMMON, SHADOW } from './light.js'
 import { Solids, SolidCells, solidMaterial, depthMaterial, snowMaterial } from './solids.js'
+import { HIDE } from './effects.js'
+import { Nearby } from './cull.js'
 import { railY } from './sim.js'
 import { HOME } from './world.js'
 import { random, clamp, mix, smooth, hash, noise, min, max, abs, hypot, sin, cos, sqrt, atan2, floor, PI } from './math.js'
@@ -11,6 +13,8 @@ const TIMBER = ['#6b4a30', '#7d5a3a', '#523824', '#8a6a48']
 const RENDER = ['#efe5d0', '#e6d9c0', '#f1ece0']
 const SHUTTER = ['#3f6b46', '#7a2f24', '#2f5170']
 const PISTE = { blue: '#1c6fc4', red: '#d3222a', black: '#1d2126', trail: '#2f7d4a', link: '#1c6fc4' }
+// Before it gets this dark, lamps are only drawn up to so many metres away.
+const DUSK = 0.02, BY_DAY = 90
 
 // Blankets of snow, each a grid of points with soft edges. aLift says where new snow adds up.
 class Blankets {
@@ -212,10 +216,12 @@ function parkRail(s, r) {
 
 // ---- Signs: one picture holds the text of them all ----
 class Signs {
-  constructor() {
+  // `pixels`: across the picture. Places on it are counted as if there were 2048.
+  constructor(pixels) {
     this.canvas = document.createElement('canvas')
-    this.canvas.width = this.canvas.height = 2048
+    this.canvas.width = this.canvas.height = pixels
     this.g = this.canvas.getContext('2d')
+    this.g.scale(pixels / 2048, pixels / 2048)
     this.x = this.y = this.row = 4
     this.row = 0
     this.pos = []
@@ -259,15 +265,22 @@ class Signs {
     g.setAttribute('normal', new T.Float32BufferAttribute(this.nor, 3))
     g.setAttribute('uv', new T.Float32BufferAttribute(this.uv, 2))
     const t = new T.CanvasTexture(this.canvas)
-    t.anisotropy = 8
+    t.anisotropy = 4
+    // The card has it: give the memory back.
+    t.onUpdate = () => {
+      t.onUpdate = null
+      t.source.data = null
+      this.canvas.width = this.canvas.height = 0
+    }
     return new T.Mesh(g, new T.ShaderMaterial({
       uniforms: { ...U, uSigns: { value: t } }, side: T.DoubleSide,
       vertexShader: COMMON + 'varying vec2 vUv; varying vec3 vPos, vN; void main() { vUv = uv; vPos = position; vN = normal; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }',
-      fragmentShader: COMMON + SHADOW + 'uniform sampler2D uSigns; varying vec2 vUv; varying vec3 vPos, vN; void main() { vec4 t = texture2D(uSigns, vUv); if (t.a < 0.5) discard; vec3 n = normalize(vN) * (gl_FrontFacing ? 1.0 : -1.0); vec3 c = pow(t.rgb, vec3(2.2)); if (!gl_FrontFacing) c = vec3(0.32, 0.34, 0.36); gl_FragColor = vec4(haze(solidLight(c, n, sunlight(vPos, n), 1.0) + c * (lampLight(vPos, n) + uNight * 0.12), vPos), 1.0); }',
+      fragmentShader: COMMON + SHADOW + 'uniform sampler2D uSigns; varying vec2 vUv; varying vec3 vPos, vN; void main() { vec4 t = texture2D(uSigns, vUv); if (t.a < 0.5) discard; vec3 n = normalize(vN) * (gl_FrontFacing ? 1.0 : -1.0); vec3 c = pow(t.rgb, vec3(2.2)); if (!gl_FrontFacing) c = vec3(0.32, 0.34, 0.36); gl_FragColor = vec4(haze(solidLight(c, n, sunlight(vPos, n), 1.0) + c * (lampLight(vPos, n) + uNight * 0.12), vPos), AWAY(vPos)); }',
     }))
   }
 }
 
+const LOT = 50 // m, buildings are drawn in squares of this size
 const FONT = 'Barlow, "Arial Narrow", Arial, sans-serif'
 
 export class Props {
@@ -278,11 +291,11 @@ export class Props {
     this.chimneys = []
     const rnd = random(12), paint = solidMaterial({ shine: 0.08, double: true }), depth = depthMaterial(), white = snowMaterial(), snow = new Map()
     const place = (cells, reach, near = true, material = paint) => {
-      for (const { m, range } of cells.meshes(material)) stage.scene.add(fixtures.add(near ? stage.cast(m, depth, depth) : stage.cast(m, depth, null), reach, range))
+      for (const { m, range, broad } of cells.meshes(material)) stage.scene.add(fixtures.add(stage.cast(m, depth, near ? depth : null, broad), reach, range))
     }
-    const houses = new SolidCells(110)
+    const houses = new SolidCells(LOT)
     for (const b of world.buildings) {
-      const key = floor(b.x / 110) + ',' + floor(b.z / 110)
+      const key = floor(b.x / LOT) + ',' + floor(b.z / LOT)
       if (!snow.has(key)) snow.set(key, new Blankets(white))
       house(houses.at(b.x, b.z), snow.get(key), b, rnd, this.chimneys)
     }
@@ -295,7 +308,7 @@ export class Props {
       stage.scene.add(fixtures.add(stage.cast(m, depth, depth), 5000, range))
     }
     // Markers along the pistes, poles by the drops, posts of the strings of lights.
-    const poles = new SolidCells(240), signs = (this.signs = new Signs())
+    const poles = new SolidCells(240), signs = (this.signs = new Signs(stage.quality.lite ? 1024 : 2048))
     this.#poles(poles, signs)
     this.#lamps(poles, stage)
     place(poles, 1500, false)
@@ -400,7 +413,6 @@ export class Props {
         const y = w.ground(x, z)
         cells.at(x, z).bar([x, y - 0.5, z], [x, y + 3.1, z], 0.07, '#5d4330', 6)
         signs.board(plate('p' + run.name, (run.n ? run.n + '  ' : '') + run.name, colour, run.link ? 'Traverse' : `${(run.length / 1000).toFixed(1)} km · ${Math.round(run.drop)} m`), x + ux * 0.1, y + 2.6, z + uz * 0.1, ux, uz, 2.3, 0.53)
-        break
       }
     }
     // Forest trails: carved wooden boards.
@@ -420,9 +432,9 @@ export class Props {
         g.fillText(t.name, W / 2, H / 2 + 3)
       }), x - dx * 0.12, y + 1.85, z - dz * 0.12, -dx, -dz, 2.4, 0.58)
     }
-    // Lift names over the way in, both ends.
-    for (const line of w.lines) for (const end of [0, 1]) {
-      const t = line.towers.at(-end), f = end ? 1 : -1, x = t.x + line.dx * f * (line.drag ? 2 : 10.2), z = t.z + line.dz * f * (line.drag ? 2 : 10.2)
+    // Lift names on the roof of each station: outside, and at the top also towards the people coming up.
+    for (const line of w.lines) for (const [end, f] of line.drag ? [[0, -1], [1, 1]] : [[0, -1], [1, 1], [1, -1]]) {
+      const t = line.towers.at(-end), out = f * (line.drag ? 1.29 : 10.2), x = t.x + line.dx * out, z = t.z + line.dz * out
       signs.board(signs.picture('l' + line.name, 420, 92, (g, W, H) => {
         g.fillStyle = line.kind === 'gondola' ? '#b3161f' : '#1d3e5c'
         g.fillRect(0, 0, W, H)
@@ -431,7 +443,7 @@ export class Props {
         g.textAlign = 'center'
         g.textBaseline = 'middle'
         g.fillText(line.name, W / 2, H / 2 + 4)
-      }), x, t.top + (line.drag ? 1.4 : 1.6), z, line.dx * f, line.dz * f, line.drag ? 2 : 6, line.drag ? 0.44 : 1.3)
+      }), x, t.top + (line.drag ? 0.35 : 1.6), z, line.dx * f, line.dz * f, line.drag ? 2 : 6, line.drag ? 0.44 : 1.3)
     }
     // The finish.
     signs.board(signs.picture('ziel', 420, 110, (g, W, H) => {
@@ -483,13 +495,16 @@ export class Props {
     const g = new T.BufferGeometry()
     g.setAttribute('position', new T.Float32BufferAttribute(at, 3))
     g.setAttribute('aLook', new T.Float32BufferAttribute(look, 4))
+    this.lit = new Nearby(g.attributes.position.array)
+    g.setIndex(new T.BufferAttribute(this.lit.list, 1).setUsage(T.DynamicDrawUsage))
     // A bulb with its halo; far away it is still a spark.
     this.lights = new T.Points(g, new T.ShaderMaterial({
       uniforms: U, transparent: true, depthWrite: false, blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneMinusSrcAlphaFactor,
       vertexShader: COMMON + `attribute vec4 aLook; varying vec4 vC; varying float vCore; void main() { vec4 p = viewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * p; float d = max(-p.z, 0.1);
+        if (uNight < ${DUSK} && d > ${BY_DAY}.0) { ${HIDE} return; }
         float halo = mix(1.0, 9.0, uNight), want = aLook.w * halo / (uPixel * d), size = max(want, mix(0.0, 2.2, uNight));
         gl_PointSize = clamp(size, 0.0, 420.0); vC = vec4(aLook.rgb, min(1.0, want * want / (size * size) * 6.0) * exp(-d * (uFog * 0.35 + uSnowfall * 0.004)) * (1.0 - smoothstep(1500.0, 5200.0, d) * 0.75));
-        vCore = halo; if (uNight < 0.02 && d > 90.0) gl_Position = vec4(2.0); }`,
+        vCore = halo; }`,
       fragmentShader: COMMON + `varying vec4 vC; varying float vCore; void main() { float r = length(gl_PointCoord - 0.5) * 2.0; float core = (1.0 - smoothstep(1.0 / vCore - 0.04, 1.0 / vCore + 0.06, r));
         float halo = pow(max(0.0, 1.0 - r), 2.6) * 0.62 * (1.0 + 2.0 * uSnowfall); vec3 lit = vC.rgb * (core * 9.0 + halo) * uNight * vC.a; vec3 day = vec3(0.75, 0.68, 0.5) * (uFill + uSunColor * 0.3) * core * (1.0 - uNight);
         gl_FragColor = vec4(lit + day, core * (1.0 - uNight)); }`,
@@ -500,8 +515,9 @@ export class Props {
   }
 
   #rocks(stage, depth) {
-    const shapes = [0, 1, 2, 3].map((k) => {
-      const g = new T.IcosahedronGeometry(1, 3), p = g.attributes.position, v = new T.Vector3()
+    // Each shape twice: with fewer faces for further off.
+    const [shapes, plain] = [3, 1].map((faces) => [0, 1, 2, 3].map((k) => {
+      const g = new T.IcosahedronGeometry(1, faces), p = g.attributes.position, v = new T.Vector3()
       for (let i = 0; i < p.count; i++) {
         v.fromBufferAttribute(p, i)
         // Broken along a few planes, then roughened.
@@ -514,23 +530,22 @@ export class Props {
         p.setXYZ(i, v.x * r, v.y * r * 0.82, v.z * r)
       }
       g.computeVertexNormals()
-      const n = p.count, colour = new Float32Array(n * 3)
+      const n = p.count, colour = new Float32Array(n * 4)
       for (let i = 0; i < n; i++) {
         const t = 0.2 + 0.14 * (0.5 + 0.5 * noise(p.getX(i) * 2.2 + 40, p.getY(i) * 5 + p.getZ(i) * 2)) + 0.04 * hash(i, k)
-        colour.set([t * 1.02, t * 1.0, t * 1.03], i * 3)
+        colour.set([sqrt(t * 1.02), sqrt(t), sqrt(t * 1.03)], i * 4)
       }
-      g.setAttribute('color', new T.BufferAttribute(colour, 3))
-      g.setAttribute('aKind', new T.BufferAttribute(new Float32Array(n), 1))
+      g.setAttribute('aPaint', new T.BufferAttribute(colour, 4))
       return g
-    })
+    }))
     const cells = new Map(), o = new T.Object3D(), material = solidMaterial({ cap: 1.6, shine: 0.05 })
     for (const r of this.world.rocks) {
-      const i = floor(r.x / 350), j = floor(r.z / 350), key = i + ',' + j
+      const i = floor(r.x / 250), j = floor(r.z / 250), key = i + ',' + j
       if (!cells.has(key)) cells.set(key, { i, j, list: [] })
       cells.get(key).list.push(r)
     }
     for (const { i, j, list } of cells.values()) {
-      const m = new T.InstancedMesh(shapes[((i * 3 + j * 5) % 4 + 4) % 4], material, list.length)
+      const k = ((i * 3 + j * 5) % 4 + 4) % 4, m = new T.InstancedMesh(shapes[k], material, list.length)
       list.forEach((r, k) => {
         o.position.set(r.x, r.y + r.r * 0.12, r.z)
         o.rotation.set(0.3 * (r.seed - 0.5), r.spin, 0.3 * (hash(k, i) - 0.5))
@@ -540,7 +555,7 @@ export class Props {
       })
       m.computeBoundingSphere()
       m.matrixAutoUpdate = false
-      stage.scene.add(this.fixtures.add(stage.cast(m, depth, depth), 1300))
+      stage.scene.add(this.fixtures.add(stage.cast(m, depth, depth), 1300, null, (d) => (m.geometry = d < 60 ? shapes[k] : plain[k])))
     }
   }
 
@@ -557,11 +572,22 @@ export class Props {
       mesh.position.set(b.x, b.y + 1.35, b.z)
       mesh.scale.setScalar(1.35)
       stage.scene.add(stage.cast(mesh, depth, null))
+      stage.moving.push(mesh)
       return { ...b, mesh, got: false }
     })
   }
 
-  update(dt, eye, time) {
+  update(dt, camera, time) {
+    const eye = camera.position, e = camera.projectionMatrix.elements, { lit, lights } = this
+    // By day only the lamps close by show. That is a depth, so towards the corners they are further off.
+    if (lit.look(eye, U.uNight.value < DUSK ? BY_DAY * hypot(1, 1 / e[0], 1 / e[5]) + 10 : Infinity)) {
+      const { index } = lights.geometry
+      index.clearUpdateRanges()
+      index.addUpdateRange(0, lit.n)
+      index.needsUpdate = true
+    }
+    lights.geometry.setDrawRange(0, lit.n)
+    lights.visible = lit.n > 0
     for (const b of this.bells) {
       b.mesh.visible = !b.got && hypot(b.x - eye.x, b.z - eye.z) < 700
       b.mesh.rotation.y = time * 1.6 + b.id

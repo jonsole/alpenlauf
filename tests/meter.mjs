@@ -36,4 +36,26 @@ const frames = get('Pistes').frames
 m.skip()
 run(2, 5000, ['Pistes'])
 assert.equal(get('Pistes').frames, frames + 1)
+
+// What there is to draw: the same sums wherever in the half second the odd big frame falls.
+const small = { triangles: 200, draws: 10, capped: false }, big = { triangles: 1000, draws: 100, capped: true }
+const odd = (at) => {
+  const m = new Meter()
+  m.skip()
+  m.frame(20, 1, 1, ['Pistes'], big)
+  for (let i = 0; i < 100; i++) m.frame(20, 1, 1, ['Pistes'], i % 25 === at ? big : small)
+  m.card(8, ['Pistes'])
+  m.card(12, ['Pistes', 'Never been there'])
+  return [m.now, m.summary()[0]].map(({ triangles, mostTriangles, draws, mostDraws, capped }) => [triangles, mostTriangles, draws, mostDraws, capped]).concat(m.summary()[0].gpu, m.summary()[0].mostGpu)
+}
+assert.deepEqual(odd(0), odd(24))
+assert.deepEqual(odd(7), [[232, 1000, 13.6, 100, 0.04], [232, 1000, 13.6, 100, 0.04], 10, 12])
+assert.equal(new Meter().summary().length, 0)
+{
+  // Effects left out for a quarter of the time.
+  const m = new Meter()
+  m.skip()
+  for (let i = 0; i < 401; i++) m.frame(16, 3, 1, ['Powder'], { triangles: 1, draws: 1, capped: false, eased: i > 300 })
+  assert.equal(m.summary()[0].eased, 0.25)
+}
 console.log('Frame times: all checks passed')
