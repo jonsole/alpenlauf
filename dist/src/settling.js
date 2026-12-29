@@ -1,7 +1,7 @@
 // A loose patch can spread one REACH per settling step. Its alpha loses 4% for
 // each new neighbour, so even a full-strength stamp falls below 0.02 after
 // 96 hops. Leave a few extra hops for half-float rounding and the final read.
-export const REACH = 0.0625, FALL = 0.96, LOOSE = 0.02
+export const REACH = 0.03125, FALL = 0.96, LOOSE = 0.02
 const SPREAD = Math.ceil(Math.log(LOOSE) / Math.log(FALL)) + 4
 
 // Record the first disturbance of each metre square. A second groove in the

@@ -1,5 +1,5 @@
 // Snow that keeps the shape of whatever went through it. Skis, falls and landings are stamped into
-// two maps: a fine one around the player (3 cm) that really moves the surface, and a wide one for the
+// two maps: a fine one around the player (2 to 3 cm) that really moves the surface, and a wide one for the
 // tracks you see from the lift. Both wrap round, so nothing has to be copied as you move.
 import * as T from 'three'
 import { SNOW_DATA } from './terrain.js'
@@ -8,6 +8,7 @@ import { min, max, floor } from './math.js'
 import { Settling, REACH, FALL, LOOSE } from './settling.js'
 
 const LIMIT = 400
+export const NEAR = 32 // m across; has to divide 64, see vLocal in terrain.js
 class Map2 {
   constructor(renderer, size, pixels) {
     this.renderer = renderer
@@ -30,22 +31,37 @@ class Map2 {
       blendEquation: T.MaxEquation,
       uniforms: { uSize: { value: size } },
       vertexShader: /* glsl */ `
-        attribute vec4 aEnds, aShape; attribute float aLight; uniform float uSize; varying vec2 vP; varying vec4 vShape; varying float vLen, vLight;
+        attribute vec4 aEnds, aShape; attribute float aLight; uniform float uSize; varying vec2 vP, vAt; varying vec4 vShape; varying float vLen, vLight;
         void main() {
           vec2 a = aEnds.xy, d = aEnds.zw - a; float l = length(d); vec2 u = l > 1e-4 ? d / l : vec2(1.0, 0.0), n = vec2(-u.y, u.x);
           float r = aShape.x * 2.6 + 0.12;
           vP = vec2(position.x < 0.0 ? -r : l + r, position.y * r); vShape = aShape; vLen = l; vLight = aLight;
-          gl_Position = vec4((a + u * vP.x + n * vP.y) / uSize * 2.0 - 1.0, 0.0, 1.0);
+          vAt = a + u * vP.x + n * vP.y;
+          gl_Position = vec4(vAt / uSize * 2.0 - 1.0, 0.0, 1.0);
         }`,
       fragmentShader: /* glsl */ `
-        precision highp float; varying vec2 vP; varying vec4 vShape; varying float vLen, vLight;
+        precision highp float; varying vec2 vP, vAt; varying vec4 vShape; varying float vLen, vLight;
+        float h(vec2 p) { p = fract(mod(p, 512.0) * vec2(0.1031, 0.1137)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.y * 7.13); }
+        float lumps(vec2 p) { vec2 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1.0, 0.0)), f.x), mix(h(i + vec2(0.0, 1.0)), h(i + 1.0), f.x), f.y); }
         void main() {
           float w = vShape.x, along = clamp(vP.x, 0.0, vLen), d = length(vec2(vP.x - along, vP.y)), side = sign(vP.y) * sign(vShape.w + 1e-6);
-          // Hard snow keeps a clean edge. In powder the hole is a soft funnel from the start.
-          float soft = smoothstep(0.1, 0.25, vShape.y) * (0.08 + 0.92 * smoothstep(0.1, 0.65, vLight));
-          float dug = vShape.y * (1.0 - smoothstep(w * mix(0.62, 0.15, soft), w * mix(1.15, 1.75, soft), d));
+          // Most snow keeps an almost upright edge. Only in light powder the hole is a funnel that falls in.
+          float deep = smoothstep(0.06, 0.14, vShape.y), soft = deep * smoothstep(0.66, 0.92, vLight), firm = deep * (1.0 - soft);
+          float ragged = w * (1.0 + firm * 0.3 * (lumps(vAt * 5.0) - 0.5)); // a cut through snow is never quite straight
+          float dug = vShape.y * (1.0 - smoothstep(mix(w * 0.62, max(ragged - 0.035, 0.0), firm) * (1.0 - 0.76 * soft), mix(w * 1.15, ragged + 0.015, firm) * (1.0 + 0.5 * soft), d));
+          // A ski on its edge cuts a steep wall on the inside of the turn. The floor climbs towards the
+          // outside, where the snow is thrown up in crumbs.
+          float turn = min(abs(vShape.w), 1.0), out1 = vP.y * sign(vShape.w + 1e-6) / w;
+          dug *= 1.0 - mix(0.55, 0.25, firm) * turn * (1.0 - soft) * smoothstep(-0.5, 1.0, out1);
+          float crumbs = lumps(vAt * 8.0) * 0.55 + lumps(vAt * 19.0) * 0.45;
           float on = step(0.0, vP.x) * step(vP.x, vLen);
-          float heap = abs(vShape.z) * on * smoothstep(w * 0.9, w * 1.35, d) * (1.0 - smoothstep(w * 1.4, w * 2.5 + 0.1, d)) * (abs(vShape.w) > 0.01 ? 0.3 + 0.7 * step(0.0, side) : 1.0);
+          float heap = abs(vShape.z) * on * smoothstep(w * 0.9, w * 1.35, d) * (1.0 - smoothstep(w * 1.4, w * 2.5 + 0.1, d)) * (abs(vShape.w) > 0.01 ? 0.2 + 0.8 * step(0.0, side) : 1.0) * (0.3 + 1.7 * crumbs * crumbs * (1.0 + turn));
+          // Along both top edges of a deep cut lie the crumbs and broken lumps that were pushed out of it.
+          if (firm > 0.0) {
+            float from = d - ragged, clod = smoothstep(0.38, 0.7, lumps(vAt * 6.5 + 3.0)) * 0.6 + smoothstep(0.45, 0.72, lumps(vAt * 15.0)) * 0.4;
+            float rim = smoothstep(-0.01, 0.025, from) * (1.0 - smoothstep(0.05, 0.16 + 0.22 * clod + 0.2 * turn * step(0.0, side), from));
+            heap = max(heap * (1.0 - firm), firm * on * rim * (0.02 + 0.13 * clod) * (0.75 + 0.6 * turn * side));
+          }
           gl_FragColor = vec4(dug, heap, (1.0 - smoothstep(w * 0.7, w * 1.3, d)) * min(1.0, 0.35 + abs(vShape.w)), soft * step(d, w * 2.4));
         }`,
     }))
@@ -89,7 +105,7 @@ class Map2 {
       if (this.settling) {
         this.settling = new Settling()
         // Queued stamps are drawn after the wipe, in the old coordinates.
-        for (let i = 0; i < this.count; i++) if (this.shape.getY(i) > 0.1) this.settling.full = true
+        for (let i = 0; i < this.count; i++) if (this.shape.getY(i) > 0.06 && this.light.getX(i) > 0.66) this.settling.full = true
       }
     } else {
       if (dx) wipe(dx > 0 ? this.x + h : cx - h, cz - h, Math.abs(dx), S)
@@ -104,9 +120,9 @@ class Map2 {
   add(ax, az, bx, bz, width, depth, heap, side, light) {
     const S = this.size, r = width * 2.6 + 0.12, h = S / 2 - r
     if (Math.abs(ax - this.x) > h || Math.abs(az - this.z) > h) return
-    // The stamp shader starts writing loose snow at 10 cm, even before a
+    // The stamp shader starts writing loose snow at 6 cm in light powder, even before a
     // deeper groove starts the settling clock.
-    if (this.settling && depth > 0.1) this.settling.mark(ax, az, bx, bz, r, this)
+    if (this.settling && depth > 0.06 && light > 0.66) this.settling.mark(ax, az, bx, bz, r, this)
     const ox = floor(min(ax, bx) / S) * S, oz = floor(min(az, bz) / S) * S
     // Near a border of the map, the other side gets a copy.
     const xs = [0], zs = [0]
@@ -141,7 +157,7 @@ class Map2 {
 
 // Loose powder can't stand up in walls. Behind the skier the sides slide in and the trench closes until
 // little more than a dimpled line is left. Only a patch round and behind them is worked on: copied out, settled, and put back.
-const PATCH = 26
+const PATCH = 14
 class Slump {
   constructor(map) {
     this.map = map
@@ -206,7 +222,7 @@ class Slump {
 
 export class Deform {
   constructor(renderer, quality) {
-    this.near = new Map2(renderer, 64, quality.dig)
+    this.near = new Map2(renderer, NEAR, quality.dig)
     this.far = new Map2(renderer, 512, quality.dig)
     SNOW_DATA.uNearDig.value = this.near.target.texture
     SNOW_DATA.uFarDig.value = this.far.target.texture

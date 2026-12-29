@@ -93,7 +93,8 @@ float sunMap(sampler2DShadow map, mat4 m, vec3 p, float soft, float rim, out flo
   s += texture(map, vec3(q.xy, q.z));
   return s * 0.2;
 }
-// Sunlight reaching a point: nearby things, distant trees, then whole mountains.
+// Sunlight reaching a point: nearby things, distant trees, then whole mountains. One gives way to the
+// other over many metres, as the shadows in them differ a little.
 float sunlight(vec3 p, vec3 n) {
   float near, far, base = 0.0;
   float shade = texture2D(uShade, worldUv(p.xz)).r * (1.0 - 0.93 * uCloud);
@@ -103,9 +104,9 @@ float sunlight(vec3 p, vec3 n) {
   #else
     #ifdef LITE
       // The map is coarser: blur as many of its dots, and keep clear of the ground by as many.
-      float dot1 = 1.0 / float(textureSize(uShadowNear, 0).x), a = sunMap(uShadowNear, uNear, p + n * 20.0 * dot1, 0.65 * dot1, 0.42, near);
+      float dot1 = 1.0 / float(textureSize(uShadowNear, 0).x), a = sunMap(uShadowNear, uNear, p + n * 20.0 * dot1, 0.65 * dot1, 0.3, near);
     #else
-      float a = sunMap(uShadowNear, uNear, p + n * 0.035, 0.00085, 0.42, near);
+      float a = sunMap(uShadowNear, uNear, p + n * 0.035, 0.00085, 0.3, near);
     #endif
   #endif
   if (near >= 1.0) return a * shade;
@@ -170,7 +171,13 @@ float crystals(vec2 p, float px, vec3 n, vec3 view, out vec3 tilt, out float gra
   tilt = vec3(0.0);
   float level = log2(max(px * 2.4, 0.0045)), f = fract(level), s = exp2(floor(level));
   vec3 a = vec3(0.0), b = vec3(0.0);
-  float x = crystalLayer(p, s, n, h, 0.42, a), y = crystalLayer(p + 13.7, s * 2.0, n, h, 0.42, b);
+  #ifdef LITE
+    // Two sizes of crystals only where one gives way to the other.
+    f = smoothstep(0.3, 0.7, f);
+    float x = f < 1.0 ? crystalLayer(p, s, n, h, 0.42, a) : 0.0, y = f > 0.0 ? crystalLayer(p + 13.7, s * 2.0, n, h, 0.42, b) : 0.0;
+  #else
+    float x = crystalLayer(p, s, n, h, 0.42, a), y = crystalLayer(p + 13.7, s * 2.0, n, h, 0.42, b);
+  #endif
   tilt = mix(a, b, f);
   grain = tilt.x + tilt.z;
   return mix(x, y, f);
@@ -270,7 +277,7 @@ const _a = new T.Vector3(), _b = new T.Vector3()
 
 export class Stage {
   constructor(canvas, quality) {
-    const ask = { antialias: false, alpha: false, depth: false, stencil: false }, gl = canvas.getContext('webgl2', { ...ask, powerPreference: quality.lite ? 'default' : 'high-performance' }) || canvas.getContext('webgl2', ask)
+    const ask = { antialias: false, alpha: false, depth: false, stencil: false }, gl = canvas.getContext('webgl2', { ...ask, powerPreference: 'high-performance' }) || canvas.getContext('webgl2', ask)
     if (!gl) throw new Error('WebGL 2 is unavailable')
     // Without these there is no way to draw light brighter than white.
     if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) throw new Error('WebGL cannot draw into float pictures here')
@@ -378,9 +385,12 @@ export class Stage {
 
   #post() {
     this.scenePass = { tScene: { value: null }, tBloom: { value: null }, tRays: { value: null }, uSun: { value: new T.Vector3() }, uSpeed: { value: 0 }, uExposure: { value: 1 }, uPart: { value: new T.Vector2(1, 1) }, uGlow: { value: new T.Vector2(1, 1) }, uShaft: { value: new T.Vector2(1, 1) }, uTime: U.uTime, uFlash: { value: 0 }, uWarm: { value: new T.Vector3(1, 1, 1) }, uTint: { value: new T.Vector3(1, 1, 1) } }
-    this.bright = screenMaterial(`uniform sampler2D tScene; uniform float uExposure; uniform vec2 uPart;
+    // One broken pixel (not a number, or endless) would spread through the glow over the whole picture
+    // for a frame.
+    const SOUND = 'vec3 sound(vec3 c) { return vec3(c.r >= 0.0 ? min(c.r, 14.0) : 0.0, c.g >= 0.0 ? min(c.g, 14.0) : 0.0, c.b >= 0.0 ? min(c.b, 14.0) : 0.0); }\n'
+    this.bright = screenMaterial(SOUND + `uniform sampler2D tScene; uniform float uExposure; uniform vec2 uPart;
       void main() { vec2 e = 1.0 / vec2(textureSize(tScene, 0)), at = min(vUv * uPart, uPart - 1.5 * e); vec3 c = vec3(0.0);
-        for (int i = 0; i < 4; i++) { vec3 s = min(texture2D(tScene, at + e * (vec2(i % 2, i / 2) * 2.0 - 1.0)).rgb * uExposure, vec3(14.0)); c += s / (1.0 + 0.22 * max(s.r, max(s.g, s.b))); }
+        for (int i = 0; i < 4; i++) { vec3 s = sound(texture2D(tScene, at + e * (vec2(i % 2, i / 2) * 2.0 - 1.0)).rgb * uExposure); c += s / (1.0 + 0.22 * max(s.r, max(s.g, s.b))); }
         c *= 0.25; float l = max(c.r, max(c.g, c.b)); gl_FragColor = vec4(c * smoothstep(0.92, 1.9, l), 1.0); }`, { tScene: this.scenePass.tScene, uExposure: this.scenePass.uExposure, uPart: this.scenePass.uPart })
     // Only the part of a picture that is in use may be read (uIn): what lies beyond it is old.
     const READ = 'uniform sampler2D tIn; uniform vec2 uIn; vec2 e; vec3 at(vec2 p) { return texture2D(tIn, min(p, uIn - 0.5 * e)).rgb; } '
@@ -391,10 +401,11 @@ export class Stage {
         c += 2.0 * (at(p + e) + at(p - e) + at(p + vec2(e.x, -e.y)) + at(p + vec2(-e.x, e.y))); gl_FragColor = vec4(c / 12.0, 1.0); }`, { tIn: { value: null }, uIn: { value: null } }, { blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneFactor, transparent: true })
     this.rays = screenMaterial(READ + `uniform vec3 uSun; void main() { vec3 c = vec3(0.0); vec2 p = vUv, s = (uSun.xy - vUv) / 26.0; float w = 1.0; e = 1.0 / vec2(textureSize(tIn, 0));
         for (int i = 0; i < 26; i++) { p += s; c += at(p * uIn) * w; w *= 0.945; } gl_FragColor = vec4(c / 16.0 * uSun.z, 1.0); }`, { tIn: { value: null }, uIn: { value: null }, uSun: this.scenePass.uSun })
-    this.final = screenMaterial(`uniform sampler2D tScene, tBloom, tRays; uniform float uSpeed, uExposure, uTime, uFlash; uniform vec3 uSun, uTint; uniform vec2 uPart, uGlow, uShaft;
+    this.final = screenMaterial(SOUND + `uniform sampler2D tScene, tBloom, tRays; uniform float uSpeed, uExposure, uTime, uFlash; uniform vec3 uSun, uTint; uniform vec2 uPart, uGlow, uShaft;
       vec3 soft(sampler2D t, vec2 part) { return texture2D(t, min(vUv * part, part - 0.5 / vec2(textureSize(t, 0)))).rgb; }
-      vec3 scene(vec2 uv) { return texture2D(tScene, min(uv * uPart, uPart - 0.5 / vec2(textureSize(tScene, 0)))).rgb; }
+      vec3 scene(vec2 uv) { return sound(texture2D(tScene, min(uv * uPart, uPart - 0.5 / vec2(textureSize(tScene, 0)))).rgb); }
       float h(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+      float film(float x) { x = max(x, 0.0); float a = x * (x * 2.35 + 0.08), b = x * (x * 2.18 + 0.62) + 0.16; return clamp(a / b, 0.0, 1.0); }
       vec3 film(vec3 x) { x = max(x, 0.0); vec3 a = x * (x * 2.35 + 0.08), b = x * (x * 2.18 + 0.62) + 0.16; return clamp(a / b, 0.0, 1.0); }
       void main() {
         vec2 c = vUv - 0.5; vec3 col;
@@ -408,9 +419,13 @@ export class Stage {
         col = col * uExposure + soft(tBloom, uGlow) * 0.11 + soft(tRays, uShaft) * 0.26;
         #endif
         col *= uTint;
-        col = film(col);
+        // Brightness goes through the curve and takes the colour along, so that a low sun stays gold where
+        // each colour on its own would bleach. Only the very brightest turns a warm white.
+        float peak = mix(dot(col, vec3(0.2126, 0.7152, 0.0722)), max(col.r, max(col.g, col.b)), 0.5) + 1e-5, y = film(peak);
+        vec3 hue = mix(col / peak, vec3(1.006, 0.995, 0.975), smoothstep(0.62, 0.98, y) * 0.72);
+        col = mix(hue * y, film(col), 0.5);
         float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        col = mix(vec3(l), col, 1.16);
+        col = max(mix(vec3(l), col, 1.12) + vec3(-0.004, 0.0, 0.013) * (1.0 - l) * (1.0 - l), 0.0);
         col *= 1.0 - 0.42 * dot(c, c);
         col = mix(col, vec3(0.96, 0.98, 1.0), uFlash);
         col = mix(col * 12.92, 1.055 * pow(max(col, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, col));
@@ -456,13 +471,6 @@ export class Stage {
       t.used = new T.Vector2(a / t.width, b / t.height)
     }
     if (this.shaft) this.scenePass.uShaft.value = this.shaft.used
-    // On Low the last pass is no larger either: it fills a corner of the canvas, and the browser
-    // stretches that to the size of the page, which costs next to nothing.
-    if (this.quality.lite) {
-      const r = this.renderer, q = r.getPixelRatio()
-      r.setViewport(0, 0, W / q, H / q)
-      r.domElement.style.transform = k < 1 ? `scale(${width / W}, ${height / H})` : ''
-    }
     this.pixels = H
     this.drawn = [W, H]
     return (W * H) / (width * height)

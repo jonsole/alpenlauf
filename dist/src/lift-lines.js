@@ -7,7 +7,7 @@
 // off the rope (`slow`); gap between carriers (m).
 export const LIFT_KINDS = {
   gondola: { half: 3, tower: 15, clear: 11, station: 5.6, sag: 0.011, speed: 7, slow: 0.9, gap: 88 },
-  chair_lift: { half: 2.9, tower: 11.5, clear: 8, station: 4.4, sag: 0.012, speed: 5, slow: 1.1, gap: 34 },
+  chair_lift: { half: 2.9, tower: 11.5, clear: 8, station: 4.65, sag: 0.012, speed: 5, slow: 1.1, gap: 34 },
   button: { half: 1, tower: 4.8, clear: 3.3, station: 3.3, sag: 0.012, speed: 3.4, gap: 14, drag: true },
 };
 

@@ -7,17 +7,23 @@ import { snowTrace } from './low-probe.mjs'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { extname, join, normalize, sep } from 'node:path'
+import { extname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
 const root = fileURLToPath(new URL('../dist/', import.meta.url))
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webp': 'image/webp', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' }
 const server = createServer(async (q, r) => {
-  const path = normalize(decodeURIComponent(new URL(q.url, 'http://x').pathname))
   try {
-    const body = await readFile(join(root, path.endsWith(sep) ? path + 'index.html' : path))
-    r.writeHead(200, { 'content-type': types[extname(path) || '.html'] || 'application/octet-stream' }).end(body)
+    const pathname = decodeURIComponent(new URL(q.url, 'http://x').pathname)
+    const file = resolve(root, '.' + (pathname.endsWith('/') ? pathname + 'index.html' : pathname))
+    const within = relative(root, file)
+    if (within === '..' || within.startsWith('..' + sep) || isAbsolute(within)) {
+      r.writeHead(404).end()
+      return
+    }
+    const body = await readFile(file)
+    r.writeHead(200, { 'content-type': types[extname(file) || '.html'] || 'application/octet-stream' }).end(body)
   } catch {
     r.writeHead(404).end()
   }
@@ -42,7 +48,7 @@ async function visit(name, test, { save, expect, draw, ...options } = {}) {
     assert.ok(await page.evaluate(() => !!window.lauftal), 'the game does not start: ' + wrong.join('; '))
   }
   try {
-    await page.goto(home)
+    assert.equal((await page.goto(home)).status(), 200, 'the test page is served')
     await ready()
     await test(page, ready)
     assert.deepEqual(wrong, [], 'errors in the console')
@@ -63,11 +69,7 @@ const run = (page, frames) => page.evaluate((n) => {
 }, frames)
 
 const tests = [
-  () => visit('sprite coverage and Low snow settling across map seams', async (page) => {
-    const { visible, combined, ...rejected } = await page.evaluate(spriteCoverage)
-    assert.ok(visible > 0, 'visible powder must still draw')
-    assert.equal(combined, visible, 'only the live cloud covers pixels')
-    assert.deepEqual(rejected, { expired: 0, faded: 0, flakes: 0, smoke: 0, lamps: 0 })
+  () => visit('Low snow settling across map seams', async (page) => {
     const [full] = await page.evaluate(snowTrace, { lite: false, quick: true })
     const [low] = await page.evaluate(snowTrace, { lite: true, quick: true })
     assert.equal(low.map, full.map, 'all four snow channels must match the full patch')
@@ -118,10 +120,10 @@ const tests = [
       if (m % 4 === 3) lauftal.board(world.lines[m % world.lines.length])
       else lauftal.dropIn(world.runs[m])
       weather.set(['snow', 'blue', 'storm'][m % 3])
-      input.held.add('tuck')
+      input.held.add('KeyW')
       for (let i = 0; i < 1800; i++) {
         const s = Math.sin(i / 30)
-        for (const [k, on] of [['right', s > 0.4], ['left', s < -0.4]]) input.held[on ? 'add' : 'delete'](k)
+        for (const [k, on] of [['KeyD', s > 0.4], ['KeyA', s < -0.4]]) input.held[on ? 'add' : 'delete'](k)
         tick(1 / 30)
       }
       input.held.clear()
@@ -190,7 +192,7 @@ const tests = [
     await page.click('#viewbtn')
     const now = await view()
     await page.keyboard.down('Space')
-    assert.deepEqual(await held(), ['jump'])
+    assert.deepEqual(await held(), ['Space'])
     await page.keyboard.up('Space')
     assert.equal(await view(), now)
     // In a menu the arrows scroll.
@@ -374,6 +376,43 @@ const tests = [
     })
     await page.waitForFunction(() => lauftal.sound.ac.state === 'running', null, { timeout: 5000 })
   }),
+  () => visit('fixed-step clock, descent accounting, and precise best times', async (page) => {
+    const totals = await page.evaluate(() => {
+      const g = lauftal
+      const run = g.world.runs.find((r) => r.name === 'Falkensturz')
+      g.dropIn(run)
+      g.tick(1 / 240, false)
+      const beforeStep = g.attempt.t
+      g.tick(1 / 240, false)
+      const afterStep = g.attempt.t
+      const pose = (s) => {
+        const { x, z } = g.world.onRun(run, s)
+        Object.assign(g.p, { x, z, y: g.world.height(x, z), vx: 0, vy: 0, vz: 0 })
+        g.tick(1 / 60, false)
+      }
+      const finish = (seconds, descent) => {
+        g.dropIn(run)
+        Object.assign(g.attempt, { done: run.length * 0.8, t: seconds })
+        g.p.descent = descent
+        pose(run.length)
+        return g.saved.best[run.n]
+      }
+      const firstTime = finish(59.94, 100)
+      const firstDown = g.saved.down
+      pose(run.length - 400)
+      g.p.descent = 120
+      pose(run.length)
+      const secondDown = g.saved.down
+      const improvedTime = finish(59.92, 100)
+      return { beforeStep, afterStep, firstTime, improvedTime, firstDown, secondDown }
+    })
+    assert.equal(totals.beforeStep, 0)
+    assert.equal(totals.afterStep, 1 / 120)
+    assert.equal(totals.firstTime, 59.94)
+    assert.equal(totals.improvedTime, 59.92)
+    assert.ok(Math.abs(totals.firstDown - 100) < 0.1, JSON.stringify(totals))
+    assert.ok(Math.abs(totals.secondDown - 120) < 0.1, JSON.stringify(totals))
+  }),
   () => visit('losing the focus lets go of keys and mouse', async (page) => {
     await dropIn(page)
     // A spot with nothing over the picture.
@@ -401,6 +440,83 @@ const tests = [
     await page.mouse.move(x + 40, y)
     assert.ok((await look()) > now)
     await page.mouse.up()
+  }),
+  () => visit('controller menus, modal focus, and overlapping keys', async (page) => {
+    await dropIn(page)
+    const toggles = await page.evaluate(() => {
+      const buttons = Array.from({ length: 10 }, () => ({ value: 0 }))
+      navigator.getGamepads = () => [{ connected: true, mapping: 'standard', buttons, axes: [0, 0, 0, 0] }]
+      const toggle = (i, menu) => [1, 0, 1, 0].map((value) => {
+        buttons[i].value = value
+        lauftal.tick(1 / 60, false)
+        return document.getElementById(menu).open
+      })
+      return [toggle(9, 'pause'), toggle(8, 'map')]
+    })
+    assert.deepEqual(toggles, [[true, true, false, false], [true, true, false, false]])
+
+    const focused = () => page.evaluate(() => document.activeElement.id)
+    await page.click('#pausebtn')
+    assert.equal(await focused(), 'resume')
+    await page.click('#openmap2')
+    assert.ok(await page.evaluate(() => !!document.activeElement.closest('#map')))
+    await page.keyboard.press('Tab')
+    assert.ok(await page.evaluate(() => document.activeElement.closest('#map')))
+    const scrollKey = await page.evaluate(() => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowDown', bubbles: true, cancelable: true })))
+    assert.ok(scrollKey, 'the browser can scroll the map with arrow keys')
+    await page.keyboard.press('Escape')
+    assert.equal(await focused(), 'openmap2')
+    // It was opened with a click, so the keys belong to the skier again.
+    await page.keyboard.press('Escape')
+    assert.equal(await focused(), 'view')
+    await page.focus('#pausebtn')
+    await page.keyboard.press('Enter')
+    assert.ok(await page.isVisible('#pause'))
+    await page.keyboard.press('Escape')
+    assert.equal(await focused(), 'pausebtn')
+
+    await page.keyboard.down('KeyA')
+    await page.keyboard.down('ArrowLeft')
+    await page.keyboard.up('ArrowLeft')
+    assert.equal(await page.evaluate(() => lauftal.input.read(0).steer), -1)
+    await page.keyboard.up('KeyA')
+    assert.equal(await page.evaluate(() => lauftal.input.read(0).steer), 0)
+
+    await page.evaluate(() => lauftal.board(lauftal.world.lines[0]))
+    await page.keyboard.press('KeyP')
+    assert.ok(await page.isHidden('#again'), 'safe-spot reset is unavailable on the lift')
+  }),
+  () => visit('graphics changes preserve an active run and lift ride', async (page, ready) => {
+    const changeGraphics = async (tier) => {
+      await Promise.all([page.waitForEvent('domcontentloaded'), page.click(`#pause [data-tier=${tier}]`)])
+      await ready()
+      assert.equal(await page.getAttribute(`#pause [data-tier=${tier}]`, 'aria-pressed'), 'true')
+      assert.ok(await page.isVisible('#pause'))
+    }
+    const skier = () => page.evaluate(() => {
+      const { p, attempt, session, mode } = lauftal
+      return { mode, x: p.x, z: p.z, yaw: p.yaw, speed: p.speed, descent: p.descent, distance: p.distance, run: attempt.run.name, time: attempt.t, points: session.points }
+    })
+    await dropIn(page)
+    await run(page, 60)
+    await page.evaluate(() => { lauftal.session.points = 200 })
+    await page.keyboard.press('KeyP')
+    const before = await skier()
+    assert.ok(before.time > 0)
+    await changeGraphics('medium')
+    assert.deepEqual(await skier(), before)
+
+    await page.click('#resume')
+    await page.evaluate(() => lauftal.board(lauftal.world.lines[0]))
+    await run(page, 60)
+    await page.keyboard.press('KeyP')
+    const lift = () => page.evaluate(() => {
+      const { ride, lifts, mode } = lauftal
+      return { mode, line: ride.line.name, carrier: ride.i, rideTime: ride.t, liftTime: lifts.time }
+    })
+    const beforeRide = await lift()
+    await changeGraphics('low')
+    assert.deepEqual(await lift(), beforeRide)
   }),
   () => visit('touch', async (page) => {
     await dropIn(page, 'tap')
@@ -444,6 +560,17 @@ const tests = [
     })
     assert.ok(jumps[0] > 90 && jumps[1] > 0 && jumps[2] < 1, 'each frame a little: ' + jumps)
   }),
+  () => visit('hidden points draw nothing', async (page) => {
+    // The game's own vertex shaders, with every pixel they cover white: a big point that is to be
+    // hidden (the 1st, 2nd, ...) and one in plain sight (the last), alone and together.
+    const seen = await page.evaluate(spriteCoverage)
+    for (const [name, wide] of Object.entries({ powder: 39.9, flakes: 9.3, smoke: 27.5, lamps: 22.2 })) {
+      const { hidden, shown, all } = seen[name], what = name + ': ' + JSON.stringify(seen[name])
+      assert.ok(hidden.every((n) => n === 0), what)
+      assert.ok(Math.abs(Math.sqrt(shown) - wide) < 1.1, what)
+      assert.equal(all, shown, what)
+    }
+  }, { draw: true }),
   () => visit('less motion', async (page) => {
     await dropIn(page)
     const shaken = () => page.evaluate(() => ((lauftal.eye.shake = 1), lauftal.tick(1 / 60, false), lauftal.eye.shake))
@@ -462,6 +589,42 @@ const tests = [
     await ready()
     assert.deepEqual(await page.evaluate(() => [lauftal.saved.score, lauftal.eye.view]), [700, view])
   }, { save: '{"score":700,"bells":[2],"view":"wide"}' }),
+  () => visit('a paused game is drawn only when something changes; graphics that are too old', async (page) => {
+    await dropIn(page)
+    const paused = await page.evaluate(() => {
+      const { act, stage, tick } = window.lauftal, draw = stage.draw.bind(stage)
+      const targets = [stage.main, stage.shaft].filter(Boolean)
+      const stats = (window.renderingStats = { draws: 0, remaining: targets.length, scale: stage.camera.projectionMatrix.elements[0] })
+      stage.draw = (...args) => { stats.draws++; draw(...args) }
+      for (const target of targets) target.addEventListener('dispose', () => { stats.remaining-- })
+      act.pause()
+      for (let i = 0; i < 3; i++) tick(0.016)
+      return stats.draws
+    })
+    assert.equal(paused, 1, 'a paused scene draws once')
+    await page.setViewportSize({ width: 320, height: 270 })
+    await page.waitForFunction(() => window.renderingStats.remaining === 0)
+    const resized = await page.evaluate(() => {
+      const { stage, tick } = window.lauftal, { draws, scale } = window.renderingStats
+      tick(0.016)
+      return { draws: window.renderingStats.draws - draws, scaleRatio: stage.camera.projectionMatrix.elements[0] / scale }
+    })
+    assert.equal(resized.draws, 1, 'resize invalidates the paused frame')
+    assert.ok(Math.abs(resized.scaleRatio - 1.5) < 1e-6, 'resize immediately updates the projection')
+
+    const unsupported = await page.context().newPage()
+    await unsupported.addInitScript(() => {
+      const get = WebGL2RenderingContext.prototype.getExtension
+      WebGL2RenderingContext.prototype.getExtension = function (name) {
+        return name.startsWith('EXT_color_buffer') ? null : get.call(this, name)
+      }
+    })
+    await unsupported.goto(page.url())
+    await unsupported.waitForFunction(() => window.lauftal || document.body.classList.contains('failed'))
+    assert.match(await unsupported.locator('#loading').textContent(), /too old for the game/)
+    assert.equal(await unsupported.evaluate(() => !!window.lauftal), false)
+    await unsupported.close()
+  }),
   () => visit('frame times', async (page, ready) => {
     await dropIn(page)
     // Three seconds at 50 frames a second, with the picture as it is.
@@ -490,13 +653,14 @@ const tests = [
     await dropIn(page)
     const look = () => page.evaluate(() => {
       const c = document.getElementById('view'), b = c.getBoundingClientRect(), { drawn, main, chain } = lauftal.stage
-      return { drawn, all: [main.width, main.height], shown: [(b.width * drawn[0]) / main.width, (b.height * drawn[1]) / main.height].map(Math.round), bottom: Math.round(b.bottom), glow: chain.every((t) => t.viewport.z <= t.width && t.viewport.w <= t.height && t.viewport.z >= 1), pace: [lauftal.pace.pixels, lauftal.pace.least, lauftal.pace.most], size: [innerWidth, innerHeight] }
+      return { drawn, all: [main.width, main.height], shown: [b.width, b.height, b.left, b.top].map(Math.round), style: c.style.transform, view: [...lauftal.stage.renderer.getContext().getParameter(2978)], glow: chain.every((t) => t.viewport.z <= t.width && t.viewport.w <= t.height && t.viewport.z >= 1), pace: [lauftal.pace.pixels, lauftal.pace.least, lauftal.pace.most], size: [innerWidth, innerHeight] }
     })
     // The page is small: all of it fits into what Low may draw, so there is nothing to make coarser.
     let v = await look()
     assert.deepEqual(v.pace, [129600, 129600, 129600])
     assert.deepEqual(v.drawn, [480, 270])
-    // A coarser picture fills a corner of the canvas, which is stretched to cover the whole page.
+    // A coarser picture still fills the whole canvas, and the canvas the page. (Scaling the canvas
+    // instead made it flash: that and the new picture don't always arrive together.)
     for (const [width, height] of [[900, 700], [700, 900], [480, 270]]) {
       await page.setViewportSize({ width, height })
       await page.waitForFunction(([w, h]) => lauftal.stage.main.width === w && lauftal.stage.main.height === h, [width, height], { timeout: 5000 })
@@ -504,9 +668,56 @@ const tests = [
         await page.evaluate((n) => (lauftal.stage.sharpen(innerWidth, innerHeight, n), lauftal.tick(1 / 60)), pixels)
         v = await look()
         assert.ok(v.drawn[0] * v.drawn[1] <= Math.min(pixels, width * height) * 1.01 && v.glow, JSON.stringify(v))
-        assert.deepEqual(v.shown, v.size)
-        assert.equal(v.bottom, height)
+        assert.deepEqual([v.shown, v.style], [[...v.size, 0, 0], ''])
+        assert.deepEqual(v.view, [0, 0, ...v.all])
       }
+    }
+  }),
+  () => visit('turning the phone: the ground further off', async (page) => {
+    await dropIn(page)
+    await page.evaluate(() => {
+      const { chunks, wide } = lauftal.terrain, gather = chunks.gather
+      window.gathers = 0
+      chunks.gather = function (...a) {
+        // The panorama has a list of its own.
+        if (a.at(-1) === wide.out) window.gathers++
+        return gather.apply(this, a)
+      }
+    })
+    const turn = async (width, height) => {
+      await page.setViewportSize({ width, height })
+      await page.waitForFunction((a) => lauftal.stage.camera.aspect === a, width / height, { timeout: 5000 })
+    }
+    await turn(390, 844)
+    for (const s of [26, 1400, 2770]) {
+      await page.evaluate((s) => {
+        lauftal.dropIn(lauftal.world.runs[0], s)
+        lauftal.tick(1 / 60)
+        // From here on the camera stays where it is.
+        lauftal.act.pause()
+      }, s)
+      const count = {}
+      for (const [width, height] of [[844, 390], [390, 844]]) {
+        await turn(width, height)
+        const v = await page.evaluate(() => {
+          const { terrain, stage, tick } = lauftal, { out, g } = terrain.wide
+          const list = () => [out.v.slice(0, out.corners * 3), out.index.slice(0, out.count)].map(String).join()
+          window.gathers = 0
+          tick(1 / 60)
+          const now = list(), drawn = g.drawRange.count, first = window.gathers
+          terrain.look(stage.camera)
+          const second = window.gathers
+          terrain.seen.at.x = 1e9
+          terrain.look(stage.camera)
+          return { same: list() === now, drawn, fresh: out.count, first, second }
+        })
+        const where = `${s} m, ${width} x ${height}: ${JSON.stringify(v)}`
+        assert.ok(v.same && v.drawn === v.fresh, 'the ground that shows now, ' + where)
+        assert.deepEqual([v.first, v.second], [1, 1], 'found once, and not again while nothing changes, ' + where)
+        count[width] = v.fresh
+      }
+      assert.ok(count[844] > count[390], `a wide picture shows more ground, ${s} m: ${JSON.stringify(count)}`)
+      await page.evaluate(() => lauftal.act.pause())
     }
   }),
   ...['{"bells":null,"best":null,"score":"abc","outfit":"constructor"}', '{oops'].map((save) => () => visit('damaged save ' + save, async (page) => {

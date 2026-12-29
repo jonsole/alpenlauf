@@ -1,55 +1,40 @@
-// Run with page.evaluate on a loaded Low game. Keep each real vertex shader and paint
-// every fragment white so an alpha discard cannot hide work done in a screen corner.
+// Keep the real vertex shaders and count every covered pixel with a white fragment.
 export async function spriteCoverage() {
-  const T = await import('three')
-  const { stage, powder } = window.lauftal, r = stage.renderer
-  const find = (attr) => stage.scene.children.find((m) => m.isPoints && m !== powder.mesh && m.geometry.hasAttribute(attr))
-  const side = 512, target = new T.WebGLRenderTarget(side, side), pixels = new Uint8Array(side * side * 4)
-  const camera = new T.PerspectiveCamera(60, 1, 0.1, 2000)
-  const before = r.getRenderTarget(), colour = r.getClearColor(new T.Color()), alpha = r.getClearAlpha()
-  const measure = (source, attr, points, ranges) => {
-    const { defines, uniforms, vertexShader } = source.material
-    const material = new T.ShaderMaterial({
-      defines, vertexShader, fragmentShader: 'void main() { gl_FragColor = vec4(1.0); }',
-      uniforms: {
-        ...uniforms, uTime: { value: 0 }, uNight: { value: 0 }, uSnowfall: { value: 0.1 },
-        uPixel: { value: 2 * Math.tan(Math.PI / 6) / side }, uWho: { value: new T.Vector3(0, 0, -6) },
-        uDrift: { value: new T.Vector3() }, uWind: { value: new T.Vector3() },
-      },
-    })
-    const g = new T.BufferGeometry(), m = new T.Points(g, material)
-    m.frustumCulled = false
-    g.setAttribute('position', new T.Float32BufferAttribute(points.flatMap(([z]) => [0, 0, z]), 3))
-    g.setAttribute(attr, new T.Float32BufferAttribute(points.flatMap((p) => p.slice(1)), points[0].length - 1))
-    try {
-      return ranges.map(([first, count]) => {
-        g.setDrawRange(first, count)
-        r.clear()
-        r.render(m, camera)
-        r.readRenderTargetPixels(target, 0, 0, side, side, pixels)
-        let n = 0
-        for (let i = 0; i < pixels.length; i += 4) if (pixels[i]) n++
-        return n
-      })
-    } finally {
-      g.dispose()
-      material.dispose()
+  const T = await import('three'), { renderer, scene } = lauftal.stage, N = 512, points = [], out = {}
+  scene.traverse((m) => m.isPoints && points.push(m))
+  const pixel = (2 * Math.tan(Math.PI / 6)) / N, camera = new T.PerspectiveCamera(60, 1, 0.1, 5000), target = new T.WebGLRenderTarget(N, N), rgba = new Uint8Array(N * N * 4)
+  camera.updateMatrixWorld()
+  const look = (name, is, at, attribute, values, uniforms) => {
+    const { material } = points.find(is), g = new T.BufferGeometry(), all = new T.Scene(), n = at.length
+    g.setAttribute('position', new T.Float32BufferAttribute(at.flat(), 3))
+    g.setAttribute(attribute, new T.Float32BufferAttribute(values.flat(), values[0].length))
+    const own = { uPixel: pixel, uTime: 0, uWind: new T.Vector3(), ...uniforms }
+    const mesh = new T.Points(g, new T.ShaderMaterial({
+      uniforms: { ...material.uniforms, ...Object.fromEntries(Object.entries(own).map(([k, value]) => [k, { value }])) },
+      vertexShader: material.vertexShader, fragmentShader: 'void main() { gl_FragColor = vec4(1.0); }', depthWrite: false, blending: T.NoBlending,
+    }))
+    mesh.frustumCulled = false
+    all.add(mesh)
+    const count = (from, some) => {
+      g.setDrawRange(from, some)
+      renderer.setRenderTarget(target)
+      renderer.setClearColor(0, 1)
+      renderer.clear()
+      renderer.render(all, camera)
+      renderer.readRenderTargetPixels(target, 0, 0, N, N, rgba)
+      return rgba.reduce((sum, v, i) => sum + (i % 4 === 0 && v > 127), 0)
     }
+    out[name] = { hidden: at.slice(1).map((_, i) => count(i, 1)), shown: count(n - 1, 1), all: count(0, n) }
   }
-  try {
-    r.setRenderTarget(target)
-    r.setClearColor(0)
-    // An expired cloud behind the camera, one too close to see, and a live control.
-    const [expired, faded, visible, combined] = measure(powder.mesh, 'aLook', [
-      [10, 2.2, 0, 0, 0], [-1, 2.2, 0.45, 0, 0], [-10, 0.81, 0.45, 0, 0],
-    ], [[0, 1], [1, 1], [2, 1], [0, 3]])
-    const [flakes] = measure(find('seed'), 'seed', [[0, 0, 0, 0.75, 1]], [[0, 1]])
-    const [smoke] = measure(find('aSeed'), 'aSeed', [[-1, 0, 0]], [[0, 1]])
-    const [lamps] = measure(find('aLook'), 'aLook', [[-100, 1, 1, 1, 0.5]], [[0, 1]])
-    return { expired, faded, visible, combined, flakes, smoke, lamps }
-  } finally {
-    r.setRenderTarget(before)
-    r.setClearColor(colour, alpha)
-    target.dispose()
-  }
+  const behind = [0, 0, 10], ahead = [0, 0, -10], has = (m, a) => !!m.geometry.attributes[a]
+  // A cloud and a grain that are over, and a live cloud too close to the eye.
+  look('powder', (m) => m.material.uniforms.uWho, [behind, behind, [0, 0, -1], ahead], 'aLook', [[2, 0, 0, 0.5], [2, 0, 1, 0.5], [2, 0.45, 0, 0.5], [0.9, 0.45, 0, 0.5]], { uWho: new T.Vector3(0, 0, -6) })
+  // More flakes than fall in this weather.
+  look('flakes', (m) => has(m, 'seed'), [behind, ahead], 'seed', [[0, 0, -1.5 / 26, 0.9], [0, 0, -1.5 / 26, 0.3]], { uSnowfall: 0.5, uDrift: new T.Vector3() })
+  // Smoke that is only just leaving the chimney.
+  look('smoke', (m) => has(m, 'aSeed'), [behind, [0, -5, -30]], 'aSeed', [[0, 0], [0.3, 0]])
+  // Far lamps by day.
+  look('lamps', (m) => has(m, 'aLook') && !m.material.uniforms.uWho, [[0, 0, -100], ahead], 'aLook', [[1, 1, 1, 80], [1, 1, 1, 0.5]], { uNight: 0 })
+  renderer.setRenderTarget(null)
+  return out
 }

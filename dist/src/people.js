@@ -173,7 +173,7 @@ export class Crowd {
         s.mesh.setMatrixAt(s.n, o.matrix)
         s.tint.setXYZ(s.n++, this.colours[i * 3], this.colours[i * 3 + 1], this.colours[i * 3 + 2])
       }
-      if (was && dist < 240 && hypot(was[0] - x, was[1] - z) < 6) {
+      if (dt > 0 && was && dist < 240 && hypot(was[0] - x, was[1] - z) < 6) {
         const rx = cos(yaw) * 0.14, rz = -sin(yaw) * 0.14
         for (const s of [-1, 1]) deform.groove(was[0] + rx * s, was[1] + rz * s, x + rx * s, z + rz * s, 0.05, 0.035, 0.02, 0)
       }

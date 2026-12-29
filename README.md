@@ -16,7 +16,7 @@ Serve `dist` over HTTP. No bundler, install step or API key is needed.
 npm start        # or: python3 -m http.server 8000 --directory dist
 ```
 
-Open [localhost:8000](http://localhost:8000/). The game needs WebGL 2 and is meant for a computer or phone with a real graphics chip. Graphics can be set to low, medium or high on the start screen and in the pause menu, or with `?graphics=low` in the address.
+Open [localhost:8000](http://localhost:8000/). The game needs WebGL 2 with the `EXT_color_buffer_float` or `EXT_color_buffer_half_float` extension and is meant for a computer or phone with a real graphics chip. Graphics can be set to low, medium or high on the start screen and in the pause menu, or with `?graphics=low` in the address.
 
 | Move | Keyboard |
 | --- | --- |

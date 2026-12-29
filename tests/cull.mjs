@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { loadWorld } from '../dist/src/world.js'
-import { Ridges, Fixtures, crown, enough } from '../dist/src/cull.js'
+import { Ridges, Fixtures, crown, enough, shades } from '../dist/src/cull.js'
 
 // How many corners of parts sorted by size.
 const parts = [[9, 36], [4, 72], [4, 90], [0.5, 120]]
@@ -42,4 +42,19 @@ fixtures.update({ x: 60, y: world.ground(60, 0) + 2, z: 0 }, 0.002)
 assert.deepEqual([a.visible, b.visible], [true, false])
 fixtures.update({ x: 3000, y: 430, z: -2900 }, 0.002)
 assert.deepEqual([a.visible, b.visible], [false, true])
+// A tree casts a sharp shadow whenever any of that shadow can reach the skier's surroundings, however
+// far off it stands: checked against points all along the ray of light that touches its top.
+for (const up of [11, 19, 38]) {
+  const e = (up * Math.PI) / 180, sun = { x: Math.sin(2) * Math.cos(e), y: Math.sin(e), z: -Math.cos(2) * Math.cos(e) }, half = 26
+  let hit = 0, far = 0
+  for (let x = -200; x <= 200; x += 7) for (let z = -200; z <= 200; z += 7) for (const y of [-20, 0, 30]) {
+    const h = 20
+    let falls = false
+    for (let part = 0.1; part <= 1; part += 0.1) for (let l = 0; l < 260; l += 2) falls ||= Math.hypot(x - sun.x * l, y + h * part - sun.y * l, z - sun.z * l) < half
+    if (falls) hit++, (far = Math.max(far, Math.hypot(x, z)))
+    assert.ok(!falls || shades(sun, half, x, y, z, h), `sun ${up}, tree at ${x} ${y} ${z}`)
+  }
+  assert.ok(hit > 20 && far > 34, 'some of them stand far off')
+  assert.ok(!shades(sun, half, -sun.x * 300, 0, -sun.z * 300, 20), 'its shadow falls the other way')
+}
 console.log(`Culling: all checks passed (${Math.round((hidden / all) * 100)}% of buildings and pylons are behind a mountain)`)

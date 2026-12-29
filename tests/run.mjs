@@ -166,6 +166,27 @@ for (const line of world.lines) for (let k = 0; k < 40; k++) {
 for (const [bad, says] of [[{ kind: 'rocket', path: [[0, 0], [0, 900]] }, /unknown kind/], [{ kind: 'gondola', path: [[0, 0]] }, /list of points/], [{ kind: 'gondola', path: [[0, 0], [NaN, 5]] }, /list of points/], [{ kind: 'button', path: [[5, 5], [5, 5]] }, /0 m apart/]]) assert.throws(() => liftLines([{ name: 'Test', ...bad }], () => 0), says)
 assert.deepEqual([59.94, 59.96, 119.97, 0, 61.2].map(minutes), ['0:59.9', '1:00.0', '2:00.0', '0:00.0', '1:01.2'])
 
+// Check both straight spans and the station turns that carry chairs around the wheels.
+const carrier = { set(x, y, z) { Object.assign(this, { x, y, z }); return this } }
+for (const line of world.lines) {
+  const clearance = () => carrier.y - world.height(carrier.x, carrier.z, carrier.y)
+  const steps = Math.ceil(line.loop / 0.5)
+  for (let i = 0; i < steps; i++) {
+    const s = line.loop * i / steps
+    const heading = loopPoint(carrier, line, s)
+    assert.ok(clearance() > 0, `${line.name} rope clears the snow at ${s.toFixed(1)} m`)
+    if (line.kind === 'chair_lift') {
+      const sin = Math.sin(heading), cos = Math.cos(heading)
+      for (const side of [-1, -0.5, 0, 0.5, 1]) {
+        const footX = carrier.x + side * cos + 0.56 * sin
+        const footZ = carrier.z - side * sin + 0.56 * cos
+        assert.ok(carrier.y - 3.79 > world.height(footX, footZ, carrier.y), `${line.name} footrests clear the snow at ${s.toFixed(1)} m`)
+      }
+    }
+  }
+  assert.ok(line.towers.every((t) => t.top - t.base < 100), `${line.name} has towers below 100 m`)
+}
+
 // Snow types feel different.
 const glide = (type) => {
   const snow = SNOW[type], w = { height: (x, z) => 0.3 * -z, normal: () => [0, 0.9578, 0.2873], surface: () => ({ type, ...snow, deep: type === 'powder' ? 0.6 : 0 }), near: () => [], solids: [], press() {} }
@@ -195,7 +216,8 @@ assert.ok(feel.ice.slip > feel.corduroy.slip * 1.5)
     for (let t = 0; t < 8; t += FIXED) step(p, idle, w, FIXED, () => {})
     return p
   })
-  assert.ok(deep[1].sink > deep[0].sink * 2 && deep[0].speed > deep[1].speed)
+  // Even dense powder takes a deep track, light powder swallows you.
+  assert.ok(deep[0].sink > 0.2 && deep[1].sink > deep[0].sink * 1.4 && deep[0].speed > deep[1].speed)
 }
 
 // Jumps, spins and hard landings.
@@ -239,6 +261,21 @@ assert.ok(feel.ice.slip > feel.corduroy.slip * 1.5)
     for (let t = 0; t < 3.2 && !log.some((e) => /rail/.test(e) && e !== 'rail'); t += FIXED) step(q, { ...idle, steer: log.length ? 0 : clamp(turnTo(q.yaw, atan2(r.x0 + r.dx * 2 - q.x, -(r.z0 + r.dz * 2 - q.z))) * 3, -1, 1) }, world, FIXED, (e, d) => log.push(e === 'trick' ? d.name : e))
     assert.ok(log.includes('rail') && !log.includes('fall'), r.kind + ' can be ridden: ' + log.join(' '))
   }
+
+  // A slow entry loses speed on the first uphill section of a rainbow rail.
+  const r = world.rails.find(({ kind }) => kind === 'rainbow')
+  const q = spawn(world, r.x0, r.z0, atan2(r.dx, -r.dz))
+  q.y = r.y0
+  const entrySpeed = 2.05
+  q.rail = { r, s: 0, v: entrySpeed }
+  step(q, idle, world, FIXED, () => {})
+  assert.ok(q.vy > 0 && q.rail.v < entrySpeed)
+  let crest = 0
+  for (let t = 0; t < 1 && q.rail; t += FIXED) {
+    crest = Math.max(crest, q.y - r.y0)
+    step(q, idle, world, FIXED, () => {})
+  }
+  assert.ok(!q.rail && crest < 0.25, 'slow entry stalls before the crest')
 }
 // Trees stop you.
 {

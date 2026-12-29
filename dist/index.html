@@ -11,7 +11,7 @@
     <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
   </head>
   <body data-mode="lobby">
-    <canvas id="view" aria-label="The ski area"></canvas>
+    <canvas id="view" tabindex="-1" aria-label="The ski area"></canvas>
     <div id="fade"></div>
 
     <div id="cover">
@@ -67,9 +67,9 @@
       <button data-hold="jump" class="main">Jump</button>
     </div>
 
-    <section id="pause" class="panel" aria-label="Paused">
+    <dialog id="pause" class="panel" aria-labelledby="pauseheading">
       <div class="card">
-        <h2>Paused</h2>
+        <h2 id="pauseheading">Paused</h2>
         <div class="row">
           <button id="resume" class="sign">Keep skiing</button>
           <button id="again" class="plain">Back to last safe spot</button>
@@ -82,7 +82,7 @@
           <div><dt>Camera</dt><dd><button id="viewname" class="quiet"></button></dd></div>
           <div><dt>Outfit</dt><dd><button id="outfit" class="quiet"></button></dd></div>
           <div><dt>Sound</dt><dd><button id="sound" class="quiet"></button></dd></div>
-          <div><dt>Frame times</dt><dd><button id="meter" class="quiet"></button></dd></div>
+          <div><dt id="meter-label">Frame times</dt><dd><button id="meter" class="quiet" aria-labelledby="meter-label meter"></button></dd></div>
           <div><dt>Frames</dt><dd><button id="spare" class="quiet"></button></dd></div>
           <div class="broad"><dt>Graphics (lower runs smoother)</dt><dd><div class="tiers" role="group" aria-label="Graphics"><button data-tier="low">Low</button><button data-tier="medium">Medium</button><button data-tier="high">High</button></div></dd></div>
         </dl>
@@ -107,14 +107,14 @@
         </table>
         <p class="fine">A gamepad works too. The resort of Lauftal is invented. <a href="credits.html">Credits</a>. Build <span id="build"></span></p>
       </div>
-    </section>
+    </dialog>
 
-    <div id="gone" role="alertdialog" aria-labelledby="gonewhat" hidden>
+    <dialog id="gone" role="alertdialog" aria-labelledby="gonewhat">
       <p id="gonewhat"><b>The picture was lost</b>Your device took back the graphics memory. The game starts again where you were.</p>
       <button id="restart" class="sign">Start again</button>
-    </div>
+    </dialog>
 
-    <section id="map" class="panel" aria-label="Piste map" tabindex="-1">
+    <dialog id="map" class="panel" aria-label="Piste map" tabindex="-1">
       <div class="card">
         <header><h2>Lauftal</h2><p id="tally"></p><button id="closemap" class="plain">Close</button></header>
         <div class="split" tabindex="-1">
@@ -122,7 +122,7 @@
           <div id="list" tabindex="-1"></div>
         </div>
       </div>
-    </section>
+    </dialog>
     <script>
       document.getElementById('build').textContent = document.querySelector('meta[name=build]').content
     </script>

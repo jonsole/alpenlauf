@@ -15,6 +15,7 @@ import { Powder, Spindrift, Snowfall, Smoke } from './effects.js'
 import { Eye, VIEWS } from './camera.js'
 import { Sound } from './audio.js'
 import { Input } from './input.js'
+import { advanceAttempt, projectRun } from './run-progress.js'
 import { readSave, keepKnown, merge, PROGRESS } from './save.js'
 import { Passages } from './passage.js'
 import { Meter } from './meter.js'
@@ -28,9 +29,9 @@ import { clamp, mix, smooth, turnTo, hypot, minutes, sin, cos, atan2, abs, min, 
 
 const $ = (id) => document.getElementById(id)
 const TIERS = {
-  low: { lite: true, shadow: 1024, close: [512, 26], ratio: 1.5, pixels: 0.8e6, first: 5.5e5, least: 3e5, samples: 0, panorama: [768, 512], grid: 64, cell: 0.31, levels: 11, woods: [700, 1300], dig: 1024, trees: [20, 48, 440, 1400], powder: 2200, drift: 34, flakes: 5000, crowd: 60 },
+  low: { lite: true, shadow: 1024, close: [512, 26], ratio: 1.5, pixels: 0.8e6, first: 5.5e5, least: 3e5, samples: 0, panorama: [768, 512], grid: 64, cell: 0.155, levels: 12, woods: [700, 1300], dig: 1024, trees: [19, 45, 440, 1400], powder: 2200, drift: 34, flakes: 5000, crowd: 60 },
   medium: { shadow: 2048, close: [2048, 42], ratio: 1.5, pixels: 2.1e6, first: 2.1e6, least: 4.5e5, samples: 2, grid: 160, cell: 0.14, levels: 11, woods: [1100, 2000], dig: 2048, trees: [52, 140, 1300, 3000], powder: 3800, drift: 60, flakes: 11000, crowd: 110 },
-  high: { shadow: 2048, close: [2048, 42], ratio: 2, pixels: 4.2e6, first: 4.2e6, least: 9e5, samples: 4, grid: 192, cell: 0.12, levels: 11, woods: [1500, 2600], dig: 2048, trees: [66, 180, 2000, 4500], powder: 5000, drift: 90, flakes: 20000, crowd: 160 },
+  high: { casts: 'full', shadow: 2048, close: [2048, 42], ratio: 2, pixels: 4.2e6, first: 4.2e6, least: 9e5, samples: 4, grid: 192, cell: 0.12, levels: 11, woods: [1500, 2600], dig: 2048, trees: [66, 180, 2000, 4500], powder: 5000, drift: 90, flakes: 20000, crowd: 160 },
 }
 
 // ---- What is kept between visits ----
@@ -62,16 +63,19 @@ const asked = new URLSearchParams(location.search)
 const tier = Object.hasOwn(TIERS, asked.get('graphics')) ? asked.get('graphics') : saved.tier || (touch || (navigator.hardwareConcurrency || 8) < 5 ? 'low' : 'medium')
 
 // Where you are, for when the game has to start again: other graphics, or a lost picture.
-const leave = (place) => {
+// It is kept with this entry of the browser's history, which works even where nothing may be stored.
+const leave = (place, url = location.href) => {
   try {
-    sessionStorage.setItem(KEY, JSON.stringify(place))
+    history.replaceState({ ...history.state, [KEY]: JSON.stringify(place) }, '', url)
   } catch {}
+  location.reload()
 }
 const cameBack = () => {
   try {
-    const place = JSON.parse(sessionStorage.getItem(KEY))
-    sessionStorage.removeItem(KEY)
-    return place
+    const { [KEY]: place, ...rest } = history.state || {}
+    if (!place) return
+    history.replaceState(rest, '')
+    return JSON.parse(place)
   } catch {}
 }
 
@@ -127,15 +131,17 @@ async function start() {
   calm()
 
   // ---- State ----
+  let lost = false // the picture: see below
   const since = cameBack() || {}
   let mode = 'lobby', paused = false, mapOpen = false, p = spawn(world, HOME.x, HOME.z - 40, 0), left = 0, clock = 0, was = null
-  let attempt = null, atHome = false, ride = null, filled = 0, onPiste = null, near = null, lastRail = false
+  let attempt = null, atHome = false, ride = null, filled = 0, onPiste = null, near = null, banked = 0
   const idle = { steer: 0, tuck: 0, brake: 0, jump: false, sharp: false }
   const session = { points: 0, runs: 0 }
   const tour = { run: world.runs[0], s: 300 }
   let ready = 0 // s, how long it took to load
   let peak = world.peaks.find((q) => q.id === 'silber')
 
+  let needsDraw = true // a paused game is drawn only when something has changed
   const meter = new Meter()
   // Keep it smooth: fewer pixels when frames take too long.
   const bounds = () => limits(innerWidth, innerHeight, devicePixelRatio, { least: quality.least, most: quality.most, ratio: quality.ratio })
@@ -148,6 +154,7 @@ async function start() {
     stage.size(innerWidth, innerHeight)
     sharp = stage.sharpen(innerWidth, innerHeight, quality.pixels)
     $('mini').width = $('mini').height = 2 * $('mini').clientWidth || 260
+    needsDraw = true
   }
   // New pictures of the right size take a while to make, and turning a phone sends a whole row of
   // these: wait for the last one.
@@ -189,6 +196,7 @@ async function start() {
   }
   function place(x, z, yaw) {
     p = spawn(world, x, z, yaw)
+    banked = 0
     was = null
     attempt = null
     left = 0
@@ -206,11 +214,11 @@ async function start() {
     // A push out of the start.
     p.vx = sin(p.yaw) * 4.5
     p.vz = -cos(p.yaw) * 4.5
-    if (s < 100) begin(run)
+    if (s < 100) begin(run, s)
     toast(run.n ? `${run.n}  ${run.name}` : run.name, `${metres(run.length)} long, ${metres(run.drop)} down`)
   }
-  const begin = (run) => {
-    attempt = { run, t: 0, s: 0, done: 0, top: 0, down: 0, points: session.points, going: false }
+  const begin = (run, s) => {
+    attempt = { run, t: 0, s, furthest: s, onRun: true, done: 0, top: 0, points: session.points, going: false }
   }
   function board(line) {
     const i = lifts.next(line)
@@ -296,23 +304,17 @@ async function start() {
   const passages = new Passages()
   function progress(dt) {
     const s = p.snow, run = s.run && s.edge < 1.5 ? s.run : null
-    if (attempt) {
-      if (!attempt.going && p.speed > 0.8) attempt.going = true
-      if (attempt.going) attempt.t += dt
-      attempt.top = max(attempt.top, p.speed)
-    }
     if (run) {
       const { along } = s
       onPiste = { run, s: along }
       if (run.n && along < 110 && attempt?.run !== run && !p.air) {
         // Several runs share a summit: whichever you settle on counts.
-        const t = attempt && attempt.t < 25 ? attempt.t : 0
-        begin(run)
-        attempt.t = t
-      }
-      if (attempt?.run === run && along > attempt.s) {
-        if (along - attempt.s < 60) attempt.done += along - attempt.s
-        attempt.s = along
+        const from = projectRun(run, p.x, p.z, 0, 120)
+        if (from !== null) {
+          const t = attempt && attempt.t < 25 ? attempt.t : 0
+          begin(run, from)
+          attempt.t = t
+        }
       }
       if (run.link && passages.at(run, along) && !saved.links.includes(run.name)) {
         saved.links.push(run.name)
@@ -320,6 +322,7 @@ async function start() {
         save()
       }
     }
+    if (attempt) advanceAttempt(attempt, p, dt)
     if (s.trail) {
       const t = s.trail
       if (passages.at(t, s.trailAlong) && !saved.trails.includes(t.name)) {
@@ -350,14 +353,15 @@ async function start() {
     session.runs++
     if (p.chain) emit('bank', p.chain)
     p.chain = 0
-    saved.down += p.descent
+    saved.down += max(0, p.descent - banked)
+    banked = p.descent
     sound.finish()
     let html
     if (a && a.done > a.run.length * 0.72) {
       const old = saved.best[a.run.n], best = !old || a.t < old, m = medal(a.run, a.t)
-      if (best) saved.best[a.run.n] = Math.round(a.t * 10) / 10
+      if (best) saved.best[a.run.n] = a.t
       const n = Object.keys(saved.best).length
-      html = `<h2><i class="disc ${a.run.colour}">${a.run.n}</i>${escape(a.run.name)}</h2><p class="big">${minutes(a.t)}${m ? `<em class="medal ${m}">${m}</em>` : ''}</p><p>${best ? (old ? `${minutes(old - a.t)} faster than before` : 'First time down') : `Best ${minutes(old)}`}</p><p>${Math.round(a.top * 3.6)} km/h top speed, ${session.points - a.points} points</p><p>${n} of ${world.runs.length} runs skied</p>`
+      html = `<h2><i class="disc ${a.run.colour}">${a.run.n}</i>${escape(a.run.name)}</h2><p class="big">${minutes(a.t)}${m ? `<em class="medal ${m}">${m}</em>` : ''}</p><p>${best ? (old ? (old - a.t < 0.05 ? 'A new best time' : `${minutes(old - a.t)} faster than before`) : 'First time down') : `Best ${minutes(old)}`}</p><p>${Math.round(a.top * 3.6)} km/h top speed, ${session.points - a.points} points</p><p>${n} of ${world.runs.length} runs skied</p>`
     } else html = `<h2>Back at the base</h2><p class="big">${metres(p.descent)} down</p><p>${metres(p.distance)} skied, ${Math.round(p.top * 3.6)} km/h top speed</p><p>Stay on one run from top to bottom to set a time.</p>`
     $('result').innerHTML = html
     $('result').classList.add('on')
@@ -368,7 +372,18 @@ async function start() {
   let resultLeft = 0
 
   // ---- Screens ----
+  // The menus are real dialogs: only what is in them can be reached. Closing one gives the focus
+  // back to the button that opened it, or to the skier.
+  let pauseOpener = null, mapOpener = null
+  const focus = (e) => (e && e !== document.body ? e : $(mode === 'lobby' ? 'go' : 'view')).focus({ preventScroll: true })
+  const show = (dialog) => (dialog.showModal ? dialog.showModal() : dialog.setAttribute('open', ''))
+  const hide = (dialog) => (dialog.close ? dialog.close() : dialog.removeAttribute('open'))
   function refresh() {
+    needsDraw = true
+    const dialog = lost ? $('gone') : mapOpen ? $('map') : paused ? $('pause') : null
+    for (const d of [$('map'), $('pause')]) if (d.open && d !== dialog) hide(d)
+    if (dialog && !dialog.open) show(dialog)
+    $('again').hidden = mode !== 'ski'
     document.body.classList.toggle('paused', paused)
     document.body.classList.toggle('mapping', mapOpen)
     $('sound').textContent = sound.on ? 'Sound on' : 'Sound off'
@@ -388,23 +403,25 @@ async function start() {
   }
   const cycle = (list, now) => list[(list.indexOf(now) + 1) % list.length]
   const act = {
-    pause() {
+    pause(opener = document.activeElement) {
       if (mapOpen) return act.map()
       if (mode === 'lobby') return
       paused = !paused
+      if (paused) pauseOpener = opener
       input.clear()
       refresh()
-      if (paused) $('resume').focus({ preventScroll: true })
-      else document.activeElement?.blur()
+      focus(paused ? $('resume') : pauseOpener)
     },
-    map() {
+    map(opener = document.activeElement) {
       mapOpen = !mapOpen
       input.clear()
-      if (mapOpen) showMap()
-      else document.activeElement?.blur()
+      if (mapOpen) {
+        mapOpener = opener
+        showMap()
+      }
       refresh()
       // The arrow keys scroll whatever has the focus.
-      if (mapOpen) [$('map'), document.querySelector('.split'), $('list')].find((e, i) => i > 1 || e.scrollHeight > e.clientHeight + 1).focus({ preventScroll: true })
+      focus(mapOpen ? [$('map'), document.querySelector('.split'), $('list')].find((e, i) => i > 1 || e.scrollHeight > e.clientHeight + 1) : mapOpener)
     },
     view() {
       if (mode !== 'ski' || paused || mapOpen) return
@@ -449,14 +466,23 @@ async function start() {
       if (mode !== 'ski' || paused || mapOpen) return
       const s = p.safe
       cut(() => {
-        const keep = attempt, { descent, distance, top } = p
+        const keep = attempt, down = banked, { descent, distance, top } = p
         place(s.x, s.z, s.yaw)
         Object.assign(p, { descent, distance, top })
         attempt = keep
+        banked = down
       })
     },
   }
-  const input = new Input($('view'), (name) => act[name]?.(), () => mode !== 'lobby' && !paused && !mapOpen)
+  const input = new Input($('view'), (name) => lost || act[name]?.(), () => mode !== 'lobby' && !paused && !mapOpen)
+  for (const id of ['map', 'pause']) {
+    $(id).addEventListener('cancel', (e) => {
+      e.preventDefault()
+      act[id]()
+    })
+    // A phone's back gesture can close it without asking.
+    $(id).addEventListener('close', () => !$(id).open && !lost && (id === 'map' ? mapOpen : paused && !mapOpen) && act[id]())
+  }
 
   // The piste map, with every top as a button.
   const ctx = $('chart').getContext('2d')
@@ -478,7 +504,7 @@ async function start() {
     ride = null
     go()
     refresh()
-    document.activeElement?.blur()
+    focus($('view'))
   })
   function showMap() {
     ctx.drawImage(chart, 0, 0)
@@ -549,12 +575,24 @@ async function start() {
     sound.click()
     f()
   })
-  click('go', () => cut(() => dropIn(world.runs.find((r) => r.from === peak.id))))
-  click('village', () => cut(home))
-  click('openmap', act.map)
-  click('openmap2', act.map)
-  click('closemap', act.map)
-  click('resume', act.pause)
+  // From the keyboard, the focus comes back to the button; after a click the keys belong to the skier.
+  const opens = (id, name) => ($(id).onclick = (e) => {
+    sound.wake()
+    sound.click()
+    act[name](e.detail && mode !== 'lobby' && !paused ? null : $(id))
+  })
+  click('go', () => cut(() => {
+    dropIn(world.runs.find((r) => r.from === peak.id))
+    focus($('view'))
+  }))
+  click('village', () => cut(() => {
+    home()
+    focus($('view'))
+  }))
+  opens('openmap', 'map')
+  opens('openmap2', 'map')
+  click('closemap', () => act.map())
+  click('resume', () => act.pause())
   click('again', () => {
     act.pause()
     act.reset()
@@ -566,6 +604,7 @@ async function start() {
     tour.s = 60
     eye.cut()
     refresh()
+    focus($('go'))
   }))
   click('when', act.time)
   click('when2', act.time)
@@ -608,60 +647,75 @@ async function start() {
   })
   const whereabouts = (why) => ({
     why, points: session.points, runs: session.runs, kind: weather.kind,
-    ...(mode === 'ski' && { at: [p.safe.x, p.safe.z, p.safe.yaw], attempt: attempt && { ...attempt, run: attempt.run.name } }),
-    ...(mode === 'ride' && { line: ride.line.name, d: carrierAt(ride.line, lifts.time, ride.i / ride.line.count) }),
+    peak: peak.id, mode, atHome, banked, attempt: attempt && { ...attempt, run: attempt.run.name },
+    ...(mode === 'ski' && { at: [p.safe.x, p.safe.z, p.safe.yaw] }),
+    ...(mode === 'ride' && { ride: { ...ride, line: ride.line.name }, liftTime: lifts.time }),
+    // Paused, everything stays exactly as it is. Otherwise you start again from a safe spot.
+    ...(paused && mode !== 'lobby' && { player: { ...p, snow: undefined }, left }),
   })
-  function comeBack({ why, points, runs, kind, at, attempt: a, line, d }) {
+  function comeBack({ why, points, runs, kind, at, attempt: a, ride: r, liftTime, player, ...more }) {
+    peak = world.peaks.find((q) => q.id === more.peak) || peak
     if (Object.hasOwn(WEATHERS, kind) && !weather.fixed) {
       weather.set(kind, false)
       weather.hurry()
     }
     if (points > 0) session.points = points
     if (runs > 0) session.runs = runs
-    const lift = world.lines.find((l) => l.name === line)
-    if (lift) {
-      board(lift)
-      for (let k = 0; k < 20000 && carrierAt(lift, lifts.time, ride.i / lift.count) < min(d, lift.length - 30); k++) lifts.time += 0.1
-    } else if (at?.length === 3 && at.every(Number.isFinite)) {
+    const line = world.lines.find((l) => l.name === r?.line), sound = (list) => list.every(Number.isFinite)
+    if (line && r.i < line.count && sound([r.i, r.t, liftTime])) {
+      place(line.towers[0].x, line.towers[0].z, 0)
+      ride = { ...r, line, done: false }
+      lifts.time = liftTime
+      setMode('ride')
+    } else if (at?.length === 3 && sound(at)) {
       place(...at)
-      const run = [...world.runs, ...world.trails, ...world.links].find((r) => r.name === a?.run)
-      if (run) attempt = { ...a, run }
-    } else return
+      const run = world.pistes.find((q) => q.name === a?.run)
+      if (run && sound([a.t, a.s, a.furthest, a.done])) attempt = { ...a, run }
+    } else return refresh()
+    if (player && sound([player.x, player.y, player.z, player.yaw, player.vx, player.vy, player.vz])) {
+      Object.assign(p, player, { snow: world.surface(player.x, player.z, player.y) })
+      left = more.left || 0
+    }
+    atHome = !!more.atHome
+    banked = more.banked || 0
     toast(why, 'Back where you were')
+    tick(0) // the camera and everything around you
+    if (player) act.pause()
+    else refresh()
+    focus($(player ? 'resume' : 'view'))
   }
   // Phones sometimes take the graphics card away. Nothing can be drawn then, and the only sure way
   // out is to start again.
-  let lost = false
   $('view').addEventListener('webglcontextlost', (e) => {
     e.preventDefault()
     lost = true
     input.clear()
     save()
-    leave({ ...whereabouts('The picture is back'), again: (since.again || 0) + (performance.now() < 60000 ? 1 : 0) })
     sound.away(true)
-    $('gone').hidden = false
+    refresh()
     $('restart').focus({ preventScroll: true })
     restart()
   })
   // By itself only while you are looking, and not over and over.
   const restart = () => {
-    if (lost && !document.hidden && !((since.again || 0) > 1 && performance.now() < 60000)) setTimeout(() => location.reload(), 900)
+    if (lost && !document.hidden && !((since.again || 0) > 1 && performance.now() < 60000)) setTimeout(again, 900)
   }
-  $('restart').onclick = () => location.reload()
+  const again = () => leave({ ...whereabouts('The picture is back'), again: (since.again || 0) + (performance.now() < 60000 ? 1 : 0) })
+  $('restart').onclick = again
+  $('gone').addEventListener('cancel', (e) => e.preventDefault())
   // The other pictures need other models and maps, so the game starts again, right where you were.
   for (const b of document.querySelectorAll('.tiers button')) b.addEventListener('click', () => {
-    if (b.dataset.tier === tier) return
+    if (b.dataset.tier === tier || blackout) return
     saved.tier = b.dataset.tier
     const kept = save()
-    leave(whereabouts(`Graphics: ${b.dataset.tier}`))
     const url = new URL(location.href)
     // Where nothing can be stored, the address has to say it.
     if (kept) url.searchParams.delete('graphics')
     else url.searchParams.set('graphics', b.dataset.tier)
-    location.replace(url)
+    leave(whereabouts(`Graphics: ${b.dataset.tier}`), url)
   })
-  click('pausebtn', act.pause)
-  click('mapbtn', act.map)
+  opens('pausebtn', 'pause')
+  opens('mapbtn', 'map')
   click('viewbtn', act.view)
   click('prompt', act.lift)
   $('full').hidden = !document.fullscreenEnabled
@@ -672,6 +726,7 @@ async function start() {
     if (lost) return restart()
     sound.away(document.hidden)
     meter.skip()
+    needsDraw = true
     if (!document.hidden) return
     save()
     if (mode !== 'lobby' && !paused && !mapOpen) act.pause()
@@ -725,10 +780,10 @@ async function start() {
       const s = v.snow, soft = (1 - s.hard) * (s.type === 'powder' ? 0.6 + 0.4 * s.light : 1), skid = abs(sin(v.slip)), depth = 0.006 + 0.075 * soft * soft + U.uFresh.value * 0.25 + abs(v.edge) * 0.025 * (0.3 + soft), width = v.crash ? 0.34 : 0.055 + 0.05 * soft + skid * 0.42 * clamp(v.speed / 6)
       // In powder the legs plough a trench, and the skis cut two ruts in its floor.
       const light = s.type === 'powder' ? s.light : 1, sink = v.sink || 0, mid = (q) => [(q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2], from = mid(was), to = mid(now)
-      if (sink > 0.08) deform.groove(...from, ...to, 0.27 + 0.14 * sink + skid * 0.3, sink * 0.94, 0.05 + sink * 0.2, v.edge > 0.15 ? -1 : v.edge < -0.15 ? 1 : 0, light)
+      if (sink > 0.08) deform.groove(...from, ...to, mix(0.17, 0.27, light) + 0.14 * sink + skid * 0.3, sink * 0.94, 0.05 + sink * 0.2 + (1 - light) * (0.05 + 0.12 * abs(v.edge) + 0.1 * skid), v.edge > 0.15 ? -1 : v.edge < -0.15 ? 1 : 0, light)
       for (const k of [0, 1]) {
         const outer = (k ? 1 : -1) * v.edge < 0 ? 1 : 0.62
-        deform.groove(was[k][0], was[k][1], now[k][0], now[k][1], width, sink + depth * outer * (1 - 0.55 * skid), (sink > 0.08 ? 0 : 1) * depth * (0.35 + 0.8 * abs(v.edge) + skid), v.edge > 0.1 ? -1 : v.edge < -0.1 ? 1 : 0, light)
+        deform.groove(was[k][0], was[k][1], now[k][0], now[k][1], width, sink + depth * outer * (1 - 0.55 * skid), (sink > 0.08 ? 0 : 1) * depth * (0.45 + 1.2 * abs(v.edge) + 1.5 * skid), v.edge > 0.1 ? -1 : v.edge < -0.1 ? 1 : 0, light)
       }
     }
     was = v.air || v.rail ? null : now
@@ -741,14 +796,15 @@ async function start() {
     left = min(left + dt, 0.1)
     while (left >= FIXED) {
       old = { x: p.x, y: p.y, z: p.z, yaw: p.yaw }
-      step(p, mapOpen ? idle : keys, world, FIXED, emit)
+      step(p, keys, world, FIXED, emit)
+      progress(FIXED)
       left -= FIXED
     }
     const k = left / FIXED, a = old && hypot(old.x - p.x, old.z - p.z) < 3 ? old : p
     Object.assign(view, p, { x: mix(a.x, p.x, k), y: mix(a.y, p.y, k), z: mix(a.z, p.z, k), yaw: a.yaw + turnTo(a.yaw, p.yaw) * k })
     const s = p.snow
     if (!p.air && !p.crash && !p.rail) {
-      const v = p.speed, skid = abs(sin(p.slip)) * smooth(3, 10, v), bite = abs(p.edge) * smooth(6, 20, v), soft = s.type === 'powder' ? 0.55 + 0.45 * s.light : s.type === 'ice' ? 0 : 0.35 + min(0.4, U.uFresh.value * 2)
+      const v = p.speed, skid = abs(sin(p.slip)) * smooth(3, 10, v), bite = abs(p.edge) * smooth(6, 20, v), soft = s.type === 'powder' ? 0.12 + 0.88 * s.light : s.type === 'ice' ? 0 : 0.35 + min(0.4, U.uFresh.value * 2)
       const amount = clamp(bite * 0.75 + skid * 0.9 + p.brake * smooth(2, 9, v) * 0.8) * (s.type === 'ice' ? 0.35 : 0.65 + 0.35 * soft)
       if (amount > 0.05) powder.spray(p, amount, abs(p.slip) > 0.12 ? -Math.sign(p.slip) : p.edge > 0 ? -1 : 1, soft, dt)
       if (s.type === 'powder') powder.deep(p, dt)
@@ -759,7 +815,6 @@ async function start() {
     eye.ski(view, dt)
     skier.show(eye.view !== 'helmet' || !!p.crash)
     skier.pose(view, keys, dt, U.uWind.value)
-    progress(dt)
     return view
   }
   const at = new T.Vector3()
@@ -850,8 +905,9 @@ async function start() {
         who = world.onRun(tour.run, tour.s)
       }
     }
-    const e = stage.camera.position, fallen = move ? weather.update(move) : 0
-    if (move) {
+    const e = stage.camera.position, fallen = still ? 0 : weather.update(move)
+    needsDraw ||= !still
+    if (!still) {
       deform.centre(who.x, who.z)
       deform.update(fallen, move, who.x, who.z, who.vx || 0, who.vz || 0)
       filled += fallen
@@ -860,18 +916,22 @@ async function start() {
         world.fill(filled * 5)
         filled = 0
       }
-      stage.camera.updateMatrixWorld()
-      lifts.update(dt, stage.camera, ride)
-      crowd.update(dt, e, deform, lifts.frustum)
       powder.update(dt, (x, z) => world.ground(x, z))
       drift.update(dt, e, stage.camera.getWorldDirection(look))
       flakes.update(dt)
-      props.update(dt, e, clock)
+    }
+    const f = mode === 'lobby' ? eye.aim : at.set(who.x, who.y ?? world.ground(who.x, who.z), who.z)
+    // What there is to see from here, also when the window changes its shape during a pause.
+    if (!still || (draw && needsDraw)) {
+      stage.camera.updateMatrixWorld()
+      lifts.update(move, stage.camera, ride)
+      crowd.update(move, e, deform, lifts.frustum)
+      props.update(move, e, clock)
       fixtures.update(e, U.uPixel.value)
-      forest.update(stage.camera)
+      forest.update(stage.camera, f)
       terrain.update(e.x, e.z, lifts.frustum)
       terrain.look(stage.camera)
-      if (backdrop) stage.panorama = () => backdrop.update(dt, stage.camera)
+      if (backdrop) stage.panorama = () => backdrop.update(move, stage.camera)
       // The torch on the helmet.
       const night = mode === 'ski' ? 1 : 0
       U.uHead.value.set(who.x, (who.y ?? 0) + 1.75, who.z, night)
@@ -879,13 +939,15 @@ async function start() {
     }
     sound.update(p, still ? 'still' : mode, hypot(U.uWind.value.x, U.uWind.value.z))
     hud(move)
-    const f = mode === 'lobby' ? eye.aim : at.set(who.x, who.y ?? world.ground(who.x, who.z), who.z)
-    if (draw) stage.draw(f, mode === 'ski' && !still && !quality.lite && !lessMotion.matches ? smooth(19, 40, p.speed) * 0.34 : 0)
+    if (!draw || !needsDraw) return
+    needsDraw = false
+    stage.draw(f, mode === 'ski' && !still && !quality.lite && !lessMotion.matches ? smooth(19, 40, p.speed) * 0.34 : 0)
   }
   function loop(now) {
     requestAnimationFrame(loop)
     // An even 30 frames a second looks smoother than an uneven 45.
-    if (!pace.due(now, last)) return
+    // After a change of size the canvas is empty, and can't wait for its picture.
+    if (!needsDraw && !pace.due(now, last)) return
     const ms = now - last, dt = clamp(ms / 1000, 0.001, 0.05)
     last = now
     if (document.hidden || lost) return
@@ -915,7 +977,7 @@ async function start() {
   ready = performance.now() / 1000
   comeBack(since)
   // Handles for the tests and for tinkering in the console.
-  window.lauftal = { crowd, pace, terrain, backdrop, meter, measure, skier, powder, world, stage, weather, eye, input, sound, saved, session, tick, place, dropIn, board, home, act, lifts, get p() { return p }, get mode() { return mode }, get attempt() { return attempt }, get ride() { return ride }, fall: () => fall(p, emit, 9) }
+  window.lauftal = { forest, crowd, pace, terrain, backdrop, meter, measure, skier, powder, world, stage, weather, eye, input, sound, saved, session, tick, place, dropIn, board, home, act, lifts, get p() { return p }, get mode() { return mode }, get attempt() { return attempt }, get ride() { return ride }, fall: () => fall(p, emit, 9) }
   if (!asked.has('still')) requestAnimationFrame((t) => {
     last = t
     loop(t)

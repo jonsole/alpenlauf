@@ -11,7 +11,7 @@ html, body { height: 100%; overflow: hidden; background: #6ea9d2 }
 body { font: 600 16px/1.35 Barlow, "Arial Narrow", Arial, sans-serif; color: var(--ink); -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent }
 button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; touch-action: manipulation }
 button:focus-visible, a:focus-visible { outline: 3px solid var(--signal); outline-offset: 3px }
-#view { position: fixed; inset: 0; width: 100%; height: 100%; transform-origin: 0 100%; touch-action: none; display: block }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block }
 #fade { position: fixed; inset: 0; background: #eef5fa; opacity: 0; pointer-events: none; transition: opacity .28s; z-index: 6 }
 #fade.on { opacity: 1 }
 h1, h2, .name, #speed, .big { font-family: Peak, "Arial Narrow", Arial, sans-serif; font-weight: 800; font-style: italic; line-height: .95 }
@@ -30,6 +30,7 @@ h1, h2, .name, #speed, .big { font-family: Peak, "Arial Narrow", Arial, sans-ser
 /* Buttons are cut like the arrows on a piste sign. */
 .sign { background: var(--signal); color: #fff; font-size: 21px; padding: 13px 40px 13px 22px; clip-path: polygon(0 0, calc(100% - 20px) 0, 100% 50%, calc(100% - 20px) 100%, 0 100%); min-height: 52px }
 .sign:hover { background: #ff5b1f }
+.sign:focus-visible { outline-color: var(--ink); outline-offset: -5px }
 .sign:active, .plain:active { transform: translateY(1px) }
 .plain { background: var(--snow); padding: 11px 18px; min-height: 46px }
 .plain:hover { background: var(--mist) }
@@ -109,12 +110,13 @@ kbd { font: inherit; font-size: 14px; display: inline-block; min-width: 26px; pa
 @media (orientation: portrait) { .touch #toast { top: calc(var(--t) + 186px) } .touch #result { top: calc(var(--t) + 120px) } }
 
 /* Panels */
-#gone { position: fixed; inset: 0; z-index: 8; background: #a9d2ec; display: grid; align-content: center; justify-items: center; gap: 22px; padding: var(--t) var(--r) var(--b) var(--l); text-align: center }
-#gone[hidden] { display: none }
+#gone[open] { position: fixed; inset: 0; z-index: 8; background: #a9d2ec; display: grid; align-content: center; justify-items: center; gap: 22px; padding: var(--t) var(--r) var(--b) var(--l); text-align: center }
 #gone b { display: block; font-size: 30px }
-.panel { position: fixed; inset: 0; z-index: 5; display: none; background: #0f2a4366; padding: var(--t) var(--r) var(--b) var(--l); overflow: auto; overscroll-behavior: contain }
-.paused #pause, .mapping #map { display: grid; place-items: center }
-.mapping #pause { display: none }
+.panel, #gone { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; color: inherit }
+.panel { position: fixed; inset: 0; z-index: 5; background: #0f2a4366; padding: var(--t) var(--r) var(--b) var(--l); overflow: auto; overscroll-behavior: contain }
+.panel[open] { display: grid; place-items: safe center }
+.panel::backdrop { background: transparent }
+#view:focus { outline: none }
 .card { background: #f2f8fc; padding: 24px 26px; width: min(720px, 100%) }
 .card h2 { font-size: 46px; margin-bottom: 16px }
 .options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 20px 0 14px }

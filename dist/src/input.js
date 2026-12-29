@@ -1,7 +1,8 @@
 // Keyboard, touch and gamepad, all turned into the same few numbers.
 import { clamp, max, abs } from './math.js'
 
-const KEYS = { KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right', KeyW: 'tuck', ArrowUp: 'tuck', KeyS: 'brake', ArrowDown: 'brake', Space: 'jump', ShiftLeft: 'sharp', ShiftRight: 'sharp' }
+const BINDINGS = { left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'], tuck: ['KeyW', 'ArrowUp'], brake: ['KeyS', 'ArrowDown'], jump: ['Space'], sharp: ['ShiftLeft', 'ShiftRight'] }
+const KEYS = new Set(Object.values(BINDINGS).flat())
 export class Input {
   // `press(name)` is called for everything that happens once. `playing()`: is it the skier who
   // gets the keys, or a menu?
@@ -14,16 +15,20 @@ export class Input {
     this.press = press
     const once = { KeyR: 'reset', KeyE: 'lift', Enter: 'lift', KeyM: 'map', KeyV: 'view', KeyP: 'pause', Escape: 'pause', KeyN: 'weather', KeyT: 'time', KeyF: 'meter' }
     addEventListener('keydown', (e) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return
-      if (KEYS[e.code]) {
+      if (e.defaultPrevented || e.target.isContentEditable || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return
+      if (KEYS.has(e.code)) {
         // In a menu the arrows scroll, and Space and Enter work the buttons.
         if (!playing() || (e.target.tagName === 'BUTTON' && e.code === 'Space')) return
-        this.held.add(KEYS[e.code])
+        this.held.add(e.code)
         e.preventDefault()
         if (!e.repeat && e.code === 'Space') press('jump')
-      } else if (once[e.code] && !e.repeat && !(e.code === 'Enter' && e.target.tagName === 'BUTTON')) press(once[e.code])
+      } else if (once[e.code] && !e.repeat && !(e.code === 'Enter' && e.target.tagName === 'BUTTON')) {
+        // The browser would close the open menu by itself.
+        if (e.code === 'Escape') e.preventDefault()
+        press(once[e.code])
+      }
     })
-    addEventListener('keyup', (e) => this.held.delete(KEYS[e.code]))
+    addEventListener('keyup', (e) => this.held.delete(e.code))
     addEventListener('blur', () => this.clear())
     // A button clicked while skiing keeps the focus, and would get the next Space instead of the skier.
     document.addEventListener('click', (e) => {
@@ -107,7 +112,7 @@ export class Input {
     }
   }
   read(dt) {
-    const h = (k) => (this.held.has(k) || this.held.has('t-' + k) ? 1 : 0), s = this.state
+    const h = (name) => +(this.held.has('t-' + name) || BINDINGS[name].some((code) => this.held.has(code))), s = this.state
     let steer = h('right') - h('left') || this.touch.steer, tuck = h('tuck'), brake = h('brake'), jump = !!h('jump'), sharp = !!h('sharp')
     const pad = this.#gamepad()
     if (pad) {

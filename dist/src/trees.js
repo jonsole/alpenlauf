@@ -3,6 +3,7 @@
 // Close trees are full models and those further off have fewer sprays. Then come pictures of the same
 // models, taken when the game starts and lit afresh every frame: of single trees, of 4 at once, and of
 // 16 at once all the way to the horizon.
+import { shades } from './cull.js'
 import * as T from 'three'
 import { U, COMMON, SHADOW, screenMaterial, pass } from './light.js'
 import { release } from './solids.js'
@@ -97,7 +98,8 @@ function boughs(c, seed) {
 }
 const rise = ({ len, slope }, t) => len * ((slope - 0.22) * t + 0.22 * t * t * t)
 
-function buildTree(kind, few) {
+// `few`: 0 for the full tree, 1 for a simple one, 2 for the outline alone, which is all a soft shadow needs.
+function buildTree(kind, few, thrifty) {
   const c = KINDS[kind], rnd = random(11 + kind * 24), tall = (1 - c.base) / c.wide
   const pos = [], nor = [], uv = [], over = [], tone = [], index = []
   const vertex = (x, y, z, n, u, v, o, k) => {
@@ -124,7 +126,9 @@ function buildTree(kind, few) {
     }
     index.push(base, base + 1, base + 2, base, base + 2, base + 3)
   }
+  let nth = 0
   for (const b of boughs(c, 11 + kind * 24)) {
+    if (few === 2 && nth++ % 3 === 2) continue
     const bx = cos(b.a), bz = sin(b.a)
     const spray = (t, half, turn, roll, foot) => {
       const t0 = max(0, t - half), t1 = min(1, t + half), slope = (rise(b, t1) - rise(b, t0)) / (b.len * (t1 - t0)), size = (b.len * half * hypot(1, slope)) / 1.2
@@ -133,7 +137,8 @@ function buildTree(kind, few) {
       card(b.len * (bx * at + wx * out), b.y + (rise(b, t) - abs(roll) * size * 0.35) / tall, b.len * (bz * at + wz * out), wx, wz, slope, size, roll, [(bx - bz * side) * l, 0.45 * l, (bz + bx * side) * l], (0.86 + 0.2 * b.y) * (0.86 + rnd() * 0.26) * (0.8 + 0.25 * t), foot)
     }
     const lean = (rnd() - 0.5) * 0.7, s = rnd() < 0.5 ? -1 : 1
-    if (few) {
+    if (few === 2) spray(0.52, 0.6, 0, lean, 0.55)
+    else if (few) {
       spray(0.52, 0.53, 0, lean, 0.55)
       if (rnd() < 0.8) spray(0.62, 0.42, s * 0.42, s * (0.6 + rnd() * 0.4), 0.7)
     } else {
@@ -142,9 +147,30 @@ function buildTree(kind, few) {
       spray(0.56, 0.36, s * (0.45 + rnd() * 0.25), s * (0.55 + rnd() * 0.5), 0.7)
       spray(0.66, 0.34, -s * (0.4 + rnd() * 0.25), -s * (0.55 + rnd() * 0.5), 0.7)
     }
-    if (c.larch) bar([0, b.y, 0], [bx * b.len * 0.9, b.y + rise(b, 0.9) / tall, bz * b.len * 0.9], 0.02, 0.004, 3)
+    if (!few && !c.larch && b.len > 0.16 && b.y < 0.93) {
+      const from = 0.15 + rnd() * 0.2, to = 0.86 + rnd() * 0.12, cut = from + (to - from) * (0.4 + rnd() * 0.2)
+      if (rnd() < (thrifty ? 0.85 : 0.45)) pad(b, bx, bz, from, to)
+      else {
+        if (rnd() < 0.75) pad(b, bx, bz, from, cut - 0.03)
+        pad(b, bx, bz, cut + 0.03, to)
+      }
+    }
+    if (c.larch && few !== 2) bar([0, b.y, 0], [bx * b.len * 0.9, b.y + rise(b, 0.9) / tall, bz * b.len * 0.9], 0.02, 0.004, 3)
   }
   for (const roll of [0, 1.57]) card(0, 1 - 0.085 / tall, 0, 0.001, 0, 900, 0.085, roll, [0, 1, 0], 1, 1)
+  // Snow lying on a bough: a long, lumpy cushion that sags with it. Marked by a texture coordinate
+  // further out still, which runs across it (9 to 10) and along it; the tone says how thick it is there.
+  function pad(b, bx, bz, from, to) {
+    const base = pos.length / 3, wide = min(0.1, 0.03 + b.len * 0.085) * (0.75 + rnd() * 0.5), high = wide * (0.75 + rnd() * 0.45), n = !thrifty && to - from > 0.4 && b.len > 0.4 ? 3 : 2, off = (rnd() - 0.5) * 0.1, bend = (rnd() - 0.5) * 0.1, mark = rnd() * 40
+    for (let i = 0; i <= n; i++) {
+      const k = i / n, t = from + (to - from) * k, full = i % n ? 0.85 + rnd() * 0.4 : 0.4, side = off * b.len + bend * sin(PI * k), w = wide * full, h = high * full
+      for (const [j, up] of [[-1, 0], [0, 1], [1, 0]]) {
+        const o = side + j * w, x = bx * b.len * t - bz * o, z = bz * b.len * t + bx * o, l = hypot(j, 0.3 + up), normal = [(-bz * j) / l, (0.3 + up) / l, (bx * j) / l]
+        vertex(x, b.y + (rise(b, t) + (up ? h : -h * 0.35)) / tall, z, normal, 9.5 + j / 2, mark + b.len * t, normal, up ? (h / tall) * (1 - c.base) : 0)
+      }
+      if (i) for (const j of [0, 1]) index.push(base + i * 3 + j - 3, base + i * 3 + j, base + i * 3 + j + 1, base + i * 3 + j - 3, base + i * 3 + j + 1, base + i * 3 + j - 2)
+    }
+  }
   // Wood: marked by a texture coordinate beyond the picture.
   function bar(a, b, r0, r1, sides) {
     const base = pos.length / 3
@@ -184,9 +210,11 @@ attribute vec3 aOver; attribute float aTone;
 uniform vec2 uFade; uniform float uSoft;
 varying vec2 vUv; varying vec3 vPos, vN, vOver, vThrough, vAir; varying float vTone, vSnow, vUp; flat varying vec2 vShow; flat varying float vKind;
 void main() {
-  mat2 turn; vec3 p = standing(position, turn);
+  // The cushions of snow are as thick as the snow that has fallen.
+  vec3 at = position; if (uv.x > 8.0) at.y -= aTone * (1.0 - clamp(iLook.z * 1.1 + uFresh * 2.0, 0.0, 1.25));
+  mat2 turn; vec3 p = standing(at, turn);
   vPos = p; vN = normal; vN.xz = turn * vN.xz; vOver = aOver; vOver.xz = turn * vOver.xz;
-  vUv = uv; vTone = aTone * (0.8 + 0.4 * iLook.y); vSnow = iLook.z; vUp = position.y; vKind = iLook.w;
+  vUv = uv; vTone = (uv.x > 8.0 ? 1.0 : aTone) * (0.8 + 0.4 * iLook.y); vSnow = iLook.z; vUp = position.y; vKind = iLook.w;
   float d = distance(iAt.xz, uTreeEye.xz);
   // x: how much shows here (dithered), y: which way round the dither runs.
   vShow = vec2(uFade.x > 0.0 ? smoothstep(uFade.x, uFade.x + uSoft, d) : 1.0, (1.0 - smoothstep(uFade.y - uSoft, uFade.y, d)));
@@ -209,6 +237,11 @@ float boughSnow(float side, vec2 uv) {
 // Colour and coverage of a spot on the tree; "snow" is how much of it is hidden under snow.
 vec4 treeColour(vec2 uv, float kind, float tone, float up, vec3 over, vec3 view, float load, out float snow) {
   bool larch = kind > 2.5 && kind < 3.5;
+  if (uv.x > 8.0) {
+    // A cushion of snow, with a crumbly edge.
+    snow = 1.0;
+    return vec4(vec3(0.9), 1.05 - abs(uv.x - 9.5) * 2.0 - 0.75 * vnoise(vec2(uv.x * 4.0, uv.y * 24.0)) + 0.5 * (load - 0.6));
+  }
   if (uv.x > 2.0) {
     snow = load * smoothstep(0.2, 0.8, over.y) * 0.0;
     return vec4(mix(vec3(0.075, 0.058, 0.047), vec3(0.13, 0.105, 0.085), hash21(floor(uv * vec2(9.0, 60.0)))) * tone, 1.0);
@@ -242,6 +275,11 @@ void main() {
   float through = pow(sat(dot(-view, uSunDir)), 3.0) * 0.8 * sun;
   vec3 col = solidLight(c.rgb, n, sun, ao) + c.rgb * (uSunColor * vec3(1.3, 1.25, 0.6) * through + lamps);
   vec3 ns = normalize(mix(n, vOver, 0.55) + vec3(0.0, 0.35, 0.0));
+  if (vUv.x > 8.0) {
+    vec2 q = vec2(vUv.x * 2.5, vUv.y * 13.0);
+    ns = normalize(vOver + vec3(vnoise(q) - 0.5, 0.1, vnoise(q + 7.3) - 0.5) * 1.1);
+    ao *= mix(0.5, 1.05, smoothstep(-0.25, 0.25, dot(view, vOver))); // darker from below
+  }
   vec3 white = vec3(0.9, 0.925, 0.95);
   col = mix(col, snowLight(white, ns, view, sun, ao * 1.12, 0.75, 0.0) + white * lamps, snow);
   #ifdef LITE
@@ -274,7 +312,7 @@ function photograph(renderer, geometries, bough, spent, { size, across, metres =
   const material = (what) => new T.ShaderMaterial({
     side: T.DoubleSide,
     uniforms: { ...U, uBough: { value: bough }, uKind: { value: 0 } },
-    vertexShader: COMMON + 'attribute vec3 aOver; attribute float aTone; varying vec2 vUv; varying vec3 vPos, vN, vOver; varying float vTone; void main() { vUv = uv; vPos = position; mat3 t = mat3(modelMatrix); vN = normalize(t * normal); vOver = normalize(t * aOver); vTone = aTone; gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0); }',
+    vertexShader: COMMON + 'attribute vec3 aOver; attribute float aTone; varying vec2 vUv; varying vec3 vPos, vN, vOver; varying float vTone; void main() { vUv = uv; vPos = position; mat3 t = mat3(modelMatrix); vN = normalize(t * normal); vOver = normalize(t * aOver); vTone = uv.x > 8.0 ? 1.0 : aTone; gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0); }',
     fragmentShader: COMMON + BOUGH + `uniform float uKind; varying vec2 vUv; varying vec3 vPos, vN, vOver; varying float vTone;
       void main() { vec3 view = normalize(cameraPosition - vec3(0.0, 0.5, 0.0)); float snow; vec4 c = treeColour(vUv, uKind, vTone, vPos.y, vOver, view, 0.62, snow); if (c.a < 0.4) discard;
         ${what ? 'vec3 n = normalize(normalize(vN + vec3(0.0, 0.15, 0.0)) + snow * vec3(0.0, 0.5, 0.0)); gl_FragColor = vec4((viewMatrix * vec4(n, 0.0)).xyz * 0.5 + 0.5, 0.02 + 0.98 * snow);' : 'gl_FragColor = vec4(sqrt(c.rgb), 1.0);'} }`,
@@ -293,6 +331,7 @@ function photograph(renderer, geometries, bough, spent, { size, across, metres =
   })
   const clear = new T.Color()
   renderer.getClearColor(clear)
+  const alpha = renderer.getClearAlpha()
   const copy = screenMaterial('uniform sampler2D tIn; void main() { gl_FragColor = texelFetch(tIn, ivec2(gl_FragCoord.xy), 0); }', { tIn: { value: t.texture } }, { blending: T.NoBlending })
   for (const [what, to] of [colour, shape].entries()) {
     renderer.setRenderTarget(t)
@@ -323,7 +362,7 @@ function photograph(renderer, geometries, bough, spent, { size, across, metres =
     pass(renderer, copy, to)
   }
   renderer.setRenderTarget(null)
-  renderer.setClearColor(clear, 0)
+  renderer.setClearColor(clear, alpha)
   t.dispose()
   spent.push(copy, ...mats.flat(), ...plain)
   return { uColour: { value: colour.texture }, uShape: { value: shape.texture }, uCells: { value: list.length } }
@@ -412,7 +451,7 @@ void main() {
 
 const DEPTH_VERTEX = COMMON + PLACE + 'varying vec2 vUv; flat varying float vKind; void main() { mat2 t; vUv = uv; vKind = iLook.w; gl_Position = projectionMatrix * viewMatrix * vec4(standing(position, t), 1.0); }'
 
-const CASTING = 34 // m, how far off a tree may stand and still cast a sharp shadow on Low
+const TALL = 27 // m, no tree is higher
 
 export class Forest {
   constructor(world, stage, ridges) {
@@ -445,11 +484,12 @@ export class Forest {
     const soft = (this.soft = stage.quality.lite ? 3 : 14)
     this.spread = stage.quality.lite ? 0.05 : 0.2
     const base = { ...U, uSoft: { value: soft }, uBough: { value: bough }, uTreeEye: this.eye }
-    const full = KINDS.map((_, k) => buildTree(k, false)), simple = KINDS.map((_, k) => buildTree(k, true))
+    const full = KINDS.map((_, k) => buildTree(k, 0, q.lite)), simple = KINDS.map((_, k) => buildTree(k, 1))
     const [near, middle, far] = this.reach
-    // On Low the simple trees stand in for the full ones in the sharp shadow map: that costs less, and so
-    // they can cast shadows from further off than the full trees reach.
-    const swap = !!stage.quality.lite
+    // Trees for the sharp shadow map alone: all those whose shadow falls into it, however far off they
+    // stand and however they are drawn themselves. Simple ones will do, except on High.
+    const swap = stage.quality.casts !== 'full'
+    this.close = stage.near.half
     this.casters = []
     this.models = [full, simple].flatMap((set, few) => {
       const uniforms = { ...base, uFade: { value: few ? new T.Vector2(near - soft, middle) : new T.Vector2(0, near) } }
@@ -464,11 +504,10 @@ export class Forest {
         mesh.frustumCulled = false
         mesh.renderOrder = few ? 0.9 : 0.8
         stage.scene.add(mesh)
-        if (depth && !swap) stage.cast(mesh, depth, null)
-        if (depth && swap) {
-          const g = new T.InstancedBufferGeometry(), at = new T.InstancedBufferAttribute(new Float32Array(300 * 4), 4), look = new T.InstancedBufferAttribute(new Float32Array(300 * 4), 4)
-          g.index = geometry.index
-          for (const n of ['position', 'uv']) g.setAttribute(n, geometry.attributes[n])
+        if (depth) {
+          const from = stage.quality.lite ? buildTree(kind, 2) : geometry, g = new T.InstancedBufferGeometry(), at = new T.InstancedBufferAttribute(new Float32Array(300 * 4), 4), look = new T.InstancedBufferAttribute(new Float32Array(300 * 4), 4)
+          g.index = from.index
+          for (const n of ['position', 'uv']) g.setAttribute(n, from.attributes[n])
           g.setAttribute('iAt', at)
           g.setAttribute('iLook', look)
           g.instanceCount = 0
@@ -477,9 +516,8 @@ export class Forest {
           stage.cast(m, depth, null)
           this.casters.push({ mesh: m, at, look, kind, room: 300 })
         }
-        const m = { mesh, at, look, room, few, kind, list: [], seen: 0, all: 0 }
-        // Trees behind you only cast shadows: they come last in the list.
-        mesh.onBeforeRender = (r, s, camera) => (geometry.instanceCount = max(stage.warming ? 1 : 0, camera === stage.camera ? m.seen : m.all))
+        const m = { mesh, at, look, room, few, kind, list: [], seen: 0 }
+        mesh.onBeforeRender = () => (geometry.instanceCount = max(stage.warming ? 1 : 0, m.seen))
         return m
       })
     })
@@ -597,7 +635,8 @@ export class Forest {
     look[k * 4 + 2] = t.kind === 4 ? 0.95 : clamp(0.26 + t.y / 1500 + (t.tone - 0.5) * 0.3)
     look[k * 4 + 3] = t.kind
   }
-  update(camera) {
+  // `at`: where the skier is, in the middle of the sharp shadow map.
+  update(camera, at) {
     const eye = camera.position, { lite } = this.quality
     this.eye.value.copy(eye)
     const jump = this.from.distanceTo(eye) > 60
@@ -625,6 +664,8 @@ export class Forest {
     }
     this.from.copy(eye)
     if (hypot(eye.x - this.last.x, eye.z - this.last.z) > 6) this.#gather(eye)
+    const { spot } = this, sun = U.uSunDir.value
+    if (!spot || spot.distanceTo(at) > 6 || this.lit.angleTo(sun) > 0.02) this.#shade(at, sun)
     this.#sort(camera)
   }
   // About to be drawn into the panorama from there, or (null) as you see them.
@@ -638,27 +679,40 @@ export class Forest {
   // Which of the trees close by are in view? Looked at again when you have turned a little.
   #sort(camera) {
     const eye = camera.position, s = (this.seen ||= { at: new T.Vector3(1e9, 0, 0), turn: new T.Quaternion(), fov: 0, frustum: new T.Frustum(), m: new T.Matrix4(), ball: new T.Sphere() })
-    if (!this.fresh && s.at.distanceTo(eye) < 3 && s.turn.angleTo(camera.quaternion) < 0.06 && abs(s.fov - camera.fov) < 1.5) return
+    if (!this.fresh && s.at.distanceTo(eye) < 3 && s.turn.angleTo(camera.quaternion) < 0.06 && abs(s.fov - camera.fov) < 1.5 && s.aspect === camera.aspect) return
     this.fresh = false
     s.at.copy(eye)
     s.turn.copy(camera.quaternion)
     s.fov = camera.fov
+    s.aspect = camera.aspect
     s.frustum.setFromProjectionMatrix(s.m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
     for (const m of this.models) {
-      const late = []
       let n = 0
       for (const t of m.list) {
         s.ball.center.set(t.x, t.y + t.h * 0.5, t.z)
         s.ball.radius = t.h * 0.6 + 4 + 0.08 * hypot(t.x - eye.x, t.z - eye.z)
         if (s.frustum.intersectsSphere(s.ball)) this.#write(m.at.array, m.look.array, n++, t)
-        else if (!m.few && !this.casters.length) late.push(t)
       }
       m.seen = n
-      for (const t of late) this.#write(m.at.array, m.look.array, n++, t)
-      m.all = n
       m.mesh.visible = n > 0
       upload(m.at, n)
       upload(m.look, n)
+    }
+    // Of the trees that cast a sharp shadow, those where any of it may show: the line from the foot of
+    // the tree to where the shadow of its top may end.
+    const { planes } = s.frustum, sun = this.lit, end = (this.end ||= new T.Vector3())
+    for (const c of this.casters) c.n = 0
+    for (const t of this.shady) {
+      const long = (2 * t.h) / max(sun.y, 0.05), foot = s.ball.center.set(t.x, t.y + t.h * 0.5, t.z), wide = t.h * 0.6 + 4
+      end.set(t.x - sun.x * long, t.y + t.h - sun.y * long, t.z - sun.z * long)
+      const a = wide + 0.08 * foot.distanceTo(eye), b = wide + 0.08 * end.distanceTo(eye), c = this.casters[t.kind]
+      if (c.n < c.room && planes.every((p) => p.distanceToPoint(foot) > -a || p.distanceToPoint(end) > -b)) this.#write(c.at.array, c.look.array, c.n++, t)
+    }
+    for (const c of this.casters) {
+      c.mesh.geometry.instanceCount = c.n
+      c.mesh.visible = c.n > 0
+      upload(c.at, c.n)
+      upload(c.look, c.n)
     }
   }
   #gather(eye) {
@@ -675,16 +729,14 @@ export class Forest {
         if (m.list.length < m.room) m.list.push(t)
       }
     }
-    for (const c of this.casters) {
-      let n = 0
-      for (const [d, t] of all) {
-        if (d > CASTING || n === c.room) break
-        if (t.kind === c.kind) this.#write(c.at.array, c.look.array, n++, t)
-      }
-      c.mesh.geometry.instanceCount = n
-      c.mesh.visible = n > 0
-      upload(c.at, n)
-      upload(c.look, n)
-    }
+  }
+  // Which trees cast a sharp shadow near here?
+  #shade(at, sun) {
+    ;(this.spot ||= new T.Vector3()).copy(at)
+    ;(this.lit ||= new T.Vector3()).copy(sun)
+    const half = this.close + 7, flat = hypot(sun.x, sun.z), reach = min(220, (half + TALL * flat) / max(sun.y, 0.05))
+    this.shady = []
+    for (const t of this.world.near(at.x, at.z, reach)) if (!t.rock && shades(sun, half, t.x - at.x, t.y - at.y, t.z - at.z, t.h)) this.shady.push(t)
+    this.fresh = true
   }
 }

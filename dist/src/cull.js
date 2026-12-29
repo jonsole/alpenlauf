@@ -2,7 +2,7 @@
 // what is hidden behind a mountain, and which details are too small to show from here.
 import { X0, Z0, SIZE } from './grid.js'
 import { N } from './world.js'
-import { min, max, ceil, floor, hypot } from './math.js'
+import { min, max, abs, ceil, floor, hypot } from './math.js'
 
 const SQUARES = 256, STEP = SIZE / SQUARES
 
@@ -39,6 +39,16 @@ export class Ridges {
 
 // The top of a ball and of its sides: if none of these shows, nothing in it does.
 export const crown = ({ x, y, z }, r) => [[x, y + r, z], [x - r, y + r, z], [x + r, y + r, z], [x, y + r, z - r], [x, y + r, z + r]]
+
+// Does the shadow of a tree at (x, y, z), `h` high, fall within `half` metres of a place, seen from
+// the sun? All from that place. A low sun throws shadows a long way, so how far off the tree stands
+// says little.
+export function shades(sun, half, x, y, z, h) {
+  const flat = hypot(sun.x, sun.z) || 1e-6, wide = h * 0.2
+  if (abs((x * sun.z - z * sun.x) / flat) > half + wide) return false
+  const low = y * flat - ((x * sun.x + z * sun.z) / flat) * sun.y
+  return low < half + wide && low + h * flat > -half - wide
+}
 
 // Parts sorted from big to small, as [size (m), corners so far]. How many corners to draw when
 // everything smaller than `least` metres would be lost anyway?

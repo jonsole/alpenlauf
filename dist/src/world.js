@@ -557,7 +557,7 @@ export class World {
   // a snowfall. The terrain shader does the same sum, so you can see it coming.
   softness(x, z) {
     const a = sin(x / 43 + 1.7 * sin(z / 67)) * sin(z / 49 + 1.9 * sin(x / 73)), b = sin(x / 15 + 1.3 * sin(z / 21)) * sin(z / 17 + 1.5 * sin(x / 23))
-    return clamp(0.5 + 0.5 * a + 0.16 * b + 0.22 * this.sample(this.forest, x, z) - 0.5 * this.sample(this.scour, x, z) - 0.6 * this.sample(this.slush, x, z) + 1.5 * this.fresh)
+    return clamp(0.43 + 0.68 * a + 0.16 * b + 0.22 * this.sample(this.forest, x, z) - 0.5 * this.sample(this.scour, x, z) - 0.6 * this.sample(this.slush, x, z) + 1.5 * this.fresh)
   }
   // The nearest point on a run or trail: how far along it is, and how far outside its edge you are.
   beside(path, x, z, from = 1, to = path.pts.length - 1) {
