@@ -84,6 +84,11 @@ function glide(p, input, world, dt, emit) {
     p.edge = ease(p.edge, steer * (input.sharp ? 1.3 : 1), abs(steer) > abs(p.edge) ? 6.5 : 8, dt)
     const quick = mix(2.5, 1.02, smooth(3, 27, speed)) * mix(1, 0.62, p.tuck) * mix(1, 1.3, p.brake) * (snow.type === 'powder' ? 0.86 : 1)
     p.yaw += p.edge * quick * dt
+    // Riding backwards ends once the skis have been turned to face the way we are travelling.
+    if (p.back) {
+      const _course = flat > 0.4 ? atan2(p.vx, -p.vz) : p.yaw + PI
+      if (abs(turnTo(p.yaw, _course)) < PI / 4) p.back = 0
+    }
     // Riding backwards, the skis lead tail first: `dir` is the way they point for travel.
     const b0 = p.back ? PI : 0
     const course = flat > 0.4 ? atan2(p.vx, -p.vz) : p.yaw + b0
@@ -99,9 +104,11 @@ function glide(p, input, world, dt, emit) {
     p.vx += GRAVITY * n[1] * n[0] * dt
     p.vz += GRAVITY * n[1] * n[2] * dt
     if (speed > 0.05) {
+      // Turning around while riding backwards: let the skis pivot without dragging travel along, so they can face forward.
+      const pivot = p.back && abs(steer) > 0.3
       // The edges swing the direction of travel round to the skis, as fast as they can hold.
       const bite = snow.grip * (input.sharp ? 1.25 : 1) * (1 - 0.45 * p.brake) * p.load
-      const turn = clamp(off, -1, 1) * min(1, (bite / max(speed, 2.5)) * dt * 1.25 / max(0.12, min(1, abs(off))))
+      const turn = pivot ? 0 : clamp(off, -1, 1) * min(1, (bite / max(speed, 2.5)) * dt * 1.25 / max(0.12, min(1, abs(off))))
       const c = cos(turn), s = sin(turn)
       ;[p.vx, p.vz] = [p.vx * c - p.vz * s, p.vx * s + p.vz * c]
       // Whatever the edges can't hold skids, and that costs speed.
@@ -272,11 +279,14 @@ function land(p, world, emit, ground) {
   p.load = 1
   emit('land', { hit, soft })
   if (hit > mix(12.5, 23, soft) || upside > 1.25 || (sideways && p.airTime > 0.5)) return fall(p, emit, hit)
-  // Landing backwards: stay backwards, and keep going the way we were travelling.
-  if (p.back || (speed > 2 && abs(off) > PI / 2)) {
+  // Landing backwards: stay backwards only while the skis still point opposite to travel.
+  const stillBack = p.back && speed > 2 && abs(off) > PI / 3
+  if (stillBack || (speed > 2 && abs(off) > PI / 2)) {
     if (!p.back) p.backSide = Math.sign(off) || 1
     p.back = 1
     off = speed > 2 ? turnTo(atan2(p.vx, -p.vz), p.yaw + PI) : 0
+  } else {
+    p.back = 0
   }
   const keep = 1 - 0.035 * max(0, hit - 5) - 0.25 * abs(sin(off))
   p.vx *= max(0.35, keep)
