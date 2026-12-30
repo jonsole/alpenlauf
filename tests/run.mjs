@@ -247,6 +247,14 @@ assert.ok(feel.ice.slip > feel.corduroy.slip * 1.5)
   const [, spun] = run((p) => ({ ...idle, steer: p.air && p.spin < 2.4 ? 1 : 0 }))
   console.log('spin:', spun.filter(([e]) => e === 'trick').map(([, d]) => d.name).join(', '))
   assert.ok(spun.some(([e, d]) => e === 'trick' && /180/.test(d.name)))
+  // A backward landing stays backward: the skier keeps travelling backwards and does not turn round.
+  {
+    const [bk, bkLog] = run((p) => ({ ...idle, steer: p.air && p.spin < 2.4 ? 1 : 0 }))
+    const facing = Math.abs(turnTo(bk.yaw, atan2(bk.vx, -bk.vz)))
+    console.log(`backward landing: back ${bk.back}, travel ${facing.toFixed(2)} rad off the ski tips, speed ${bk.speed.toFixed(1)}`)
+    assert.ok(bkLog.some(([e]) => e === 'land') && !bkLog.some(([e]) => e === 'fall'))
+    assert.ok(bk.back === 1 && facing > 2.8 && bk.speed > 4)
+  }
 }
 // The park: up and out of the half-pipe, and along a rail.
 {

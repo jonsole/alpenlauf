@@ -10,6 +10,8 @@ export function spawn(world, x, z, yaw) {
     x, z, y: world.height(x, z),
     vx: 0, vy: 0, vz: 0,
     yaw, // where the skis point: 0 is north, clockwise, so forward is (sin yaw, -cos yaw)
+    back: 0, // 1 while riding backwards after a backward landing: the skis travel tail first
+    backSide: 1, // which shoulder the head looks over while riding backwards: 1 left, -1 right
     edge: 0, // -1..1, how far the skis are tipped into a turn
     slip: 0, // angle between the skis and the direction of travel
     speed: 0,
@@ -71,6 +73,7 @@ function glide(p, input, world, dt, emit) {
       p.crash = p.tumble = 0
       const down = atan2(n[0], -n[2])
       if (n[1] < 0.995) p.yaw = down
+      p.back = 0
       p.vx *= 0.3
       p.vz *= 0.3
       emit('up')
@@ -81,12 +84,14 @@ function glide(p, input, world, dt, emit) {
     p.edge = ease(p.edge, steer * (input.sharp ? 1.3 : 1), abs(steer) > abs(p.edge) ? 6.5 : 8, dt)
     const quick = mix(2.5, 1.02, smooth(3, 27, speed)) * mix(1, 0.62, p.tuck) * mix(1, 1.3, p.brake) * (snow.type === 'powder' ? 0.86 : 1)
     p.yaw += p.edge * quick * dt
-    const course = flat > 0.4 ? atan2(p.vx, -p.vz) : p.yaw
-    let off = turnTo(p.yaw, course)
+    // Riding backwards, the skis lead tail first: `dir` is the way they point for travel.
+    const b0 = p.back ? PI : 0
+    const course = flat > 0.4 ? atan2(p.vx, -p.vz) : p.yaw + b0
+    let off = turnTo(p.yaw + b0, course)
     if (abs(steer) < 0.05 && speed > 1.5) p.yaw += clamp(off, -1, 1) * 2.6 * dt
     // Let go, and the skis drift gently towards the fall line.
-    if (abs(steer) < 0.05 && !input.brake && n[1] < 0.9985) p.yaw += sin(turnTo(p.yaw, atan2(n[0], -n[2]))) * 0.42 * smooth(0, 6, speed) * dt
-    off = turnTo(course, p.yaw)
+    if (abs(steer) < 0.05 && !input.brake && n[1] < 0.9985) p.yaw += sin(turnTo(p.yaw + b0, atan2(n[0], -n[2]))) * 0.42 * smooth(0, 6, speed) * dt
+    off = turnTo(course, p.yaw + b0)
     p.slip = off
     const slope = sqrt(max(0, 1 - n[1] * n[1]))
 
@@ -111,7 +116,7 @@ function glide(p, input, world, dt, emit) {
       p.vz *= keep
     }
     // Poling and skating on the flat.
-    const [fx, fz] = forward(p.yaw), rise = -(fx * n[0] + fz * n[2]) / n[1]
+    const [fx, fz] = forward(p.yaw + b0), rise = -(fx * n[0] + fz * n[2]) / n[1]
     // Uphill, step by step: slow, but no hollow is a trap.
     const climbs = input.tuck && !input.brake && speed < 1.7 && rise > 0.03 && rise < 0.8
     if (climbs) {
@@ -123,8 +128,8 @@ function glide(p, input, world, dt, emit) {
       p.vx += fx * 3.4 * p.skate * dt
       p.vz += fz * 3.4 * p.skate * dt
     }
-    // Skis across a slope don't slide when standing still.
-    if (speed < 0.7 && !input.tuck && (p.brake > 0.5 || slope < 0.045)) p.vx = p.vz = 0
+    // Skis across a slope don't slide when standing still. Stopped, the skier can step round to face forwards again.
+    if (speed < 0.7 && !input.tuck && (p.brake > 0.5 || slope < 0.045)) p.vx = p.vz = p.back = 0
 
     // Hold to crouch, let go to pop.
     if (input.jump) p.crouch = min(1, p.crouch + dt * 2.4)
@@ -260,16 +265,18 @@ function land(p, world, emit, ground) {
     if (speed > 1.5) p.yaw += off > 0 ? -max(0, off - 0.3) : -min(0, off + 0.3)
     off = clamp(off, -0.3, 0.3)
     p.pipe = false
+    p.back = 0
   }
   const sideways = abs(abs(off) - PI / 2) < mix(0.42, 0.24, soft) && speed > 9
   p.landing = clamp(hit / 9)
   p.load = 1
   emit('land', { hit, soft })
   if (hit > mix(12.5, 23, soft) || upside > 1.25 || (sideways && p.airTime > 0.5)) return fall(p, emit, hit)
-  // Landing backwards: whip round to face the way we're going.
-  if (abs(off) > PI / 2) {
-    p.yaw += PI
-    off = turnTo(atan2(p.vx, -p.vz), p.yaw)
+  // Landing backwards: stay backwards, and keep going the way we were travelling.
+  if (p.back || (speed > 2 && abs(off) > PI / 2)) {
+    if (!p.back) p.backSide = Math.sign(off) || 1
+    p.back = 1
+    off = speed > 2 ? turnTo(atan2(p.vx, -p.vz), p.yaw + PI) : 0
   }
   const keep = 1 - 0.035 * max(0, hit - 5) - 0.25 * abs(sin(off))
   p.vx *= max(0.35, keep)

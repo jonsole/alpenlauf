@@ -925,7 +925,7 @@ async function start() {
     } else if (ride.t > 17 && d < L * 0.7) skipRide()
     // Where you are on it.
     const yaw = PI - heading
-    Object.assign(p, { x: at.x, z: at.z, yaw, speed: 0, edge: 0, vx: 0, vy: 0, vz: 0, air: false, crash: 0, slip: 0, sink: 0, rail: null, normal: [0, 1, 0] })
+    Object.assign(p, { x: at.x, z: at.z, yaw, speed: 0, edge: 0, vx: 0, vy: 0, vz: 0, air: false, crash: 0, slip: 0, sink: 0, rail: null, normal: [0, 1, 0], back: 0, backSide: 1 })
     p.y = line.drag ? world.height(at.x, at.z) : at.y - 3.72
     if (line.drag) {
       p.normal = world.normal(at.x, at.z)
