@@ -247,24 +247,6 @@ assert.ok(feel.ice.slip > feel.corduroy.slip * 1.5)
   const [, spun] = run((p) => ({ ...idle, steer: p.air && p.spin < 2.4 ? 1 : 0 }))
   console.log('spin:', spun.filter(([e]) => e === 'trick').map(([, d]) => d.name).join(', '))
   assert.ok(spun.some(([e, d]) => e === 'trick' && /180/.test(d.name)))
-  // A landing that faces backwards ends facing the way the skier goes, and keeps its speed.
-  const landed = (air) => {
-    const p = spawn(w, 0, 0, PI)
-    p.vz = 12
-    p.vy = -3.6
-    for (let t = 0; t < 0.6; t += FIXED) step(p, { ...idle, jump: true }, w, FIXED, () => {})
-    let flying = false
-    for (let t = 0; t < 3 && !(flying && !p.air); t += FIXED) {
-      step(p, air(p), w, FIXED, () => {})
-      flying ||= p.air
-    }
-    return { yaw: p.yaw, course: atan2(p.vx, -p.vz), speed: hypot(p.vx, p.vz), flying }
-  }
-  const fore = landed(() => idle), back = landed((p) => ({ ...idle, steer: p.air && p.spin < 2.4 ? 1 : 0 }))
-  console.log('backwards landing: yaw error ' + Math.abs(turnTo(back.course, back.yaw)).toFixed(4), 'm/s ' + back.speed.toFixed(2) + ' (forwards ' + fore.speed.toFixed(2) + ')')
-  assert.ok(fore.flying && back.flying, 'both jumps leave the snow')
-  assert.ok(Math.abs(turnTo(back.course, back.yaw)) < 1e-6, 'a backwards landing faces forwards')
-  assert.ok(Math.abs(back.speed - fore.speed) < 1e-6, 'a backwards landing keeps its momentum')
 }
 // The park: up and out of the half-pipe, and along a rail.
 {

@@ -266,10 +266,10 @@ function land(p, world, emit, ground) {
   p.load = 1
   emit('land', { hit, soft })
   if (hit > mix(12.5, 23, soft) || upside > 1.25 || (sideways && p.airTime > 0.5)) return fall(p, emit, hit)
-  // Landing backwards: face the way we're going, with no skid.
+  // Landing backwards: whip round to face the way we're going.
   if (abs(off) > PI / 2) {
-    p.yaw = atan2(p.vx, -p.vz)
-    off = 0
+    p.yaw += PI
+    off = turnTo(atan2(p.vx, -p.vz), p.yaw)
   }
   const keep = 1 - 0.035 * max(0, hit - 5) - 0.25 * abs(sin(off))
   p.vx *= max(0.35, keep)
