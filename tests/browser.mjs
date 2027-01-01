@@ -533,8 +533,16 @@ const tests = [
       await ready()
       assert.equal(await page.evaluate(() => lauftal.stage.quality.lite), lite)
     }
+    assert.ok(await page.evaluate(() => asked.at(-1).powerPreference === undefined), 'whichever graphics card the browser likes')
     assert.equal(await page.evaluate(() => new URL(location.href).searchParams.get('graphics')), 'medium', 'what was picked stays')
-  }),
+   }, { before: () => {
+    window.asked = []
+    const get = HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext = function (kind, ask) {
+      if (kind === 'webgl2' && this.id === 'view') window.asked.push({ ...ask })
+      return get.call(this, kind, ask)
+    }
+  } }),
   () => visit('a browser that holds back the graphics is asked again', async (page) => {
     assert.ok((await page.evaluate(() => window.refused)) >= 4)
     assert.ok(await page.evaluate(() => window.said.includes('Waiting for the graphics chip')))

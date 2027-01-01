@@ -115,6 +115,7 @@ async function start() {
     await new Promise((r) => setTimeout(r, n < 3 ? 700 : 5000))
     return true
   })
+  const named = gl.getExtension('WEBGL_debug_renderer_info'), maker = gl.getParameter(named ? named.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || ''
   const stage = new Stage($('view'), quality, gl), fixtures = new Fixtures(new Ridges(world), quality.lite ? EDGE : 0, quality.lite ? 2.5 : 1.5), terrain = new Terrain(world, stage, fixtures), deform = new Deform(stage.renderer, quality, world)
   const weather = new Weather(stage, terrain)
   await wait(0.55, 'Starting the lifts')
@@ -1023,6 +1024,8 @@ async function start() {
     e.preventDefault()
     unwatch()
     lost = true
+    const at = performance.now() / 1000
+    $('lostwhen').textContent = `Build ${document.querySelector('meta[name=build]').content}, ${tier} graphics, ${ready ? `after ${at.toFixed(0)} s` : 'while loading'}${since.again ? `, for the ${['second', 'third', 'fourth'][since.again - 1] || 'umpteenth'} time` : ''}. ${maker}${e.statusMessage ? ' ' + e.statusMessage : ''}`
     input.clear()
     save()
     sound.away(true)
@@ -1260,8 +1263,8 @@ async function start() {
   }
   // About the device and what the game holds in its memory.
   const about = () => {
-    const gl = stage.renderer.getContext(), more = gl.getExtension('WEBGL_debug_renderer_info'), { memory, programs } = stage.renderer.info
-    return `${clothes().trim()}. Ready in ${ready.toFixed(1)} s, ${memory.geometries} shapes, ${memory.textures} pictures, ${programs.length} shaders. Graphics: ${gl.getParameter(more ? more.UNMASKED_RENDERER_WEBGL : gl.RENDERER)}`
+    const { memory, programs } = stage.renderer.info
+    return `${clothes().trim()}. Ready in ${ready.toFixed(1)} s, ${memory.geometries} shapes, ${memory.textures} pictures, ${programs.length} shaders. Graphics: ${maker}`
   }
   const card = new CardTime(stage.renderer.getContext())
   function report() {
@@ -1360,13 +1363,13 @@ async function start() {
   }
   setMode('lobby')
   refresh()
-  tick(0.016)
+  tick(0.016, false) // warm() draws the first picture, bit by bit
   await wait(0.96, 'Waxing the skis')
   deform.groove(deform.near.x, deform.near.z, deform.near.x + 1, deform.near.z, 0.3, 0.2)
   deform.fallen = 0.003 // as if it had snowed a little
   powder.burst(p.x, p.y, p.z, 0, 0, 1, 2)
   tick(0.016, false)
-  stage.warm()
+  await stage.warm(() => new Promise((r) => setTimeout(r)))
   tick(0.016)
   deform.mine.clear() // that groove was only for show
   deform.reload()

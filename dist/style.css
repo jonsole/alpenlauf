@@ -343,3 +343,4 @@ body:not([data-mode=ski]) :is(#hint, #fallen), .paused :is(#hint, #fallen), [dat
 }
 /* A very low window has no room for the name, which the mountain below shows too. */
 @media (max-height: 320px) { #topname { position: absolute; opacity: 0 } #lobby h1 { opacity: 0 } #version { display: none } }
+#lostwhen { max-width: 60ch; opacity: .75 }

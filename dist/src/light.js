@@ -278,6 +278,7 @@ const _a = new T.Vector3(), _b = new T.Vector3()
 
 // The way to the graphics card. Right after a browser has lost it, it may say no for a minute or two, so
 // this asks again for a while. `wait(n)` is called before each new try, and says how it goes on.
+// Which card of a computer with two it gives is left to the browser: asking for the strongest may mean a switch, and a loss.
 export async function connect(canvas, wait) {
   const ask = { antialias: false, alpha: false, depth: false, stencil: false }
   let why = ''
@@ -285,7 +286,7 @@ export async function connect(canvas, wait) {
   canvas.addEventListener('webglcontextcreationerror', hear)
   try {
     for (let n = 1; ; n++) {
-      const gl = canvas.getContext('webgl2', { ...ask, powerPreference: 'high-performance' }) || canvas.getContext('webgl2', ask)
+      const gl = canvas.getContext('webgl2', ask)
       if (gl) return gl
       if (!self.WebGL2RenderingContext || !(await wait(n))) throw Object.assign(new Error('WebGL 2 is unavailable'), { why, known: !!self.WebGL2RenderingContext })
     }
@@ -346,8 +347,10 @@ export class Stage {
 
   // Draws everything there is once, seen or not, so that all shaders and shapes are ready
   // before you set off. Otherwise each would hold the game up when it first comes into view.
-  warm() {
-    const { scene, distant, renderer } = this, back = []
+  // It goes in small parts, and `rest` waits between them: a browser that gets no answer from the
+  // graphics card for too long takes it away.
+  async warm(rest) {
+    const { scene, distant, renderer } = this, gl = renderer.getContext(), back = [], parts = new Map()
     this.warming = true
     this.camera.layers.enableAll()
     // Some shadows are cast by simpler stand-ins, which are in no scene.
@@ -356,16 +359,38 @@ export class Stage {
       if (!o.isMesh && !o.isPoints) return
       const g = o.geometry, was = [o.visible, o.frustumCulled, o.count, g.instanceCount, g.drawRange.count]
       back.push(() => ([o.visible, o.frustumCulled] = was, o.isInstancedMesh && (o.count = was[2]), g.isInstancedBufferGeometry && (g.instanceCount = was[3]), (g.drawRange.count = was[4])))
-      o.visible = true
+      const key = [o.material].flat()[0]
+      parts.set(key, [...(parts.get(key) || []), o])
+      o.visible = false
       o.frustumCulled = false
       if (o.isInstancedMesh) o.count = Math.max(1, o.count)
       if (g.isInstancedBufferGeometry) g.instanceCount = Math.max(1, g.instanceCount)
       if (!g.drawRange.count) g.drawRange.count = 3
     })
-    this.staleSun = true
-    this.draw(this.camera.position.clone(), 0.2)
-    renderer.getContext().readPixels(0, 0, 1, 1, 6408, 5121, new Uint8Array(4)) // wait until it is done
-    for (const f of back) f()
+    const at = this.camera.position.clone(), MOST = 400
+    const show = (list, on) => {
+      for (const o of list) for (let up = o; up && up !== scene && up !== distant; up = up.parent) if (up === o || on) up.visible = on
+    }
+    const all = [...parts.values()]
+    try {
+      for (let i = 0; i < all.length && !gl.isContextLost(); ) {
+        // Two shaders at a time, and not too many things.
+        const list = all[i].splice(0, MOST)
+        if (!all[i].length) i++
+        if (i < all.length && list.length < MOST / 2) {
+          list.push(...all[i].splice(0, MOST - list.length))
+          if (!all[i].length) i++
+        }
+        show(list, true)
+        this.staleSun = true
+        this.draw(at, 0.2)
+        gl.readPixels(0, 0, 1, 1, 6408, 5121, new Uint8Array(4)) // wait until it is done
+        show(list, false)
+        await rest()
+      }
+    } finally {
+      for (const f of back) f()
+    }
     this.camera.layers.set(0)
     this.staleSun = true
     this.warming = false
