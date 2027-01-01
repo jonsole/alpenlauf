@@ -1,6 +1,7 @@
 // The start page. Your skier stands on top of a mountain and the camera goes round; the skyline at the bottom has the other tops and the
 // village. A run can be looked at before you ski it: the camera flies down there.
 import { spawn } from './sim.js'
+import { spotsOf } from './spots.js'
 import { atan2, sin, max, PI } from './math.js'
 
 const STAND = 13 // how long the camera stays with the skier before it flies off (s)
@@ -34,6 +35,10 @@ export class Lobby {
       const b = e.target.closest('button')
       if (b) click(), this.look(world.runs.find((r) => r.n === +b.dataset.n))
     }
+    by('starts').onclick = (e) => {
+      const b = e.target.closest('button')
+      if (b) click(), this.from(this.spots[+b.dataset.i])
+    }
     // A swipe over the view, or the arrow keys, go to the next mountain.
     let from = null
     const view = by('view'), free = () => document.body.dataset.mode === 'lobby' && !document.querySelector('dialog[open]')
@@ -53,6 +58,14 @@ export class Lobby {
   get runs() {
     return this.world.runs.filter((r) => r.from === this.top.id)
   }
+  /** Where you can start on the chosen run, from the top down. */
+  get spots() {
+    return this.run ? (this.run.spots ||= spotsOf(this.world, this.run)) : []
+  }
+  /** Look at one of them. */
+  from(spot) {
+    this.look(this.run, spot)
+  }
   next(way) {
     const { tops } = this
     this.pick(tops[(tops.indexOf(this.top) + way + tops.length) % tops.length].id)
@@ -60,6 +73,7 @@ export class Lobby {
   pick(id) {
     this.top = this.tops.find((q) => q.id === id) || this.top || this.tops[0]
     this.run = this.runs[0] || null
+    this.spot = this.spots[0]
     // A little way down, where nothing of the station is in the picture.
     const q = this.run ? this.world.onRun(this.run, 60) : null
     this.model = q ? spawn(this.world, q.x, q.z, atan2(q.dx, -q.dz)) : spawn(this.world, this.home.x, this.home.z, PI)
@@ -74,9 +88,10 @@ export class Lobby {
     this.skier.reset()
     this.#cut()
   }
-  look(run) {
+  look(run, spot) {
     this.run = run
-    this.flight = 60
+    this.spot = spot || this.spots[0]
+    this.flight = max(60, this.spot.s - 30)
     this.#cut()
     this.show()
   }
@@ -103,6 +118,7 @@ export class Lobby {
     for (const b of by('peaks').children) b.setAttribute('aria-pressed', b.dataset.id === top.id)
     for (const b of by('ways').children) b.setAttribute('aria-pressed', run?.n === +b.dataset.n)
     by('way').hidden = !run
+    by('starts').innerHTML = this.spots.map((q, i) => `<button data-i="${i}" aria-pressed="${q === this.spot}">${q.name}</button>`).join('')
     if (run) {
       const best = saved.best[run.n], worth = best && texts.medal(run, best)
       by('wayname').textContent = run.name
@@ -128,6 +144,7 @@ export class Lobby {
     }
     this.flight += dt * 21
     if (this.flight > this.run.length - 180) {
+      if (this.spot?.s > 100) return this.from(this.spot), this.tick(0, wind)
       this.stand()
       return this.tick(0, wind)
     }

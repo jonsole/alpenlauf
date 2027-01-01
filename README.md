@@ -24,6 +24,7 @@ Open [localhost:8000](http://localhost:8000/). The game needs WebGL 2 with the `
 | Tuck, push off, front flip | W or up |
 | Brake, backflip | S or down |
 | Crouch, then jump on release | Space |
+| Take back a fall, watch it again | Backspace, B |
 | Sharper carve, or grab in the air | Shift |
 | Ride a lift, or skip the ride | E |
 | Piste map | M |
@@ -67,6 +68,8 @@ A gamepad works too. Touch devices get on-screen buttons, and you drag to steer.
 | `body/` | The bodies, copied unchanged from Body Studio. |
 | `people.js` | The skier you play, and everyone else on the mountain. |
 | `ski-sound.js`, `audio.js` | How the skis sound on each snow, at each speed and in each turn, and the sounds themselves, made on the spot. |
+| `spots.js`, `hints.js`, `rewind.js`, `reel.js` | Places to start from partway down a run, hints while you ski, taking back a fall, and the recording for the replay. No graphics. |
+| `replay.js` | The bar, the slow motion and the cameras of the replay. |
 | `effects.js`, `camera.js`, `map.js`, `input.js` | Powder, snowfall, views, piste map and controls. |
 | `lobby.js` | The start page: your skier on top of each mountain, a look at its runs, and the skyline to choose from. |
 | `main.js` | Menus, scoring and the game loop. |

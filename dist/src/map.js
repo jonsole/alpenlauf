@@ -5,9 +5,10 @@ import { clamp, mix, smooth, hypot, floor, min, max } from './math.js'
 
 export const COLOURS = { blue: '#1c6fc4', red: '#d3222a', black: '#1d2126', trail: '#2f7d4a' }
 const VIEW = { x0: -2500, z0: -3500, x1: 2500, z1: 480 }
-const SCALE = 0.36 // pixels per metre
+export const SCALE = 0.36 // pixels per metre
 export const MAP_W = Math.round((VIEW.x1 - VIEW.x0) * SCALE), MAP_H = Math.round((VIEW.z1 - VIEW.z0) * SCALE)
 export const toMap = (x, z) => [(x - VIEW.x0) * SCALE, (z - VIEW.z0) * SCALE]
+export const fromMap = (x, y) => [x / SCALE + VIEW.x0, y / SCALE + VIEW.z0]
 const FONT = 'Barlow, "Arial Narrow", Arial, sans-serif'
 
 export function drawMap(world) {

@@ -33,7 +33,7 @@ const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=sw
 
 // `still` stops the game's own clock, so a test moves it on with tick() and always sees the same.
 // Drawing takes most of the time here, so only the tests with `draw` really do it.
-async function visit(name, test, { save, expect, draw, designer, ...options } = {}) {
+async function visit(name, test, { save, expect, draw, designer, before, ...options } = {}) {
   const context = await browser.newContext({ viewport: { width: 480, height: 270 }, ...options }), page = await context.newPage(), wrong = []
   page.on('crash', () => wrong.push('the page crashed'))
   page.on('pageerror', (e) => wrong.push(e.message))
@@ -51,6 +51,7 @@ async function visit(name, test, { save, expect, draw, designer, ...options } = 
     window.drawFromNowOn = () => Object.assign(gl, real) // when loading needn't be drawn
   })
   if (save !== undefined) await page.addInitScript((s) => sessionStorage.seen || ((sessionStorage.seen = 1), localStorage.setItem('lauftal', s)), save)
+  if (before) await page.addInitScript(before)
   const ready = async () => {
     await page.waitForFunction(() => window.lauftal || document.body.classList.contains('failed'), null, { timeout: 60000 })
     assert.ok(await page.evaluate(() => !!window.lauftal), 'the game does not start: ' + wrong.join('; '))
@@ -519,6 +520,35 @@ const tests = [
     assert.ok(Math.hypot(after[1] - before[0], after[2] - before[1]) < 3, 'the same place')
     assert.equal(after[3], 321)
   }, { draw: true }),
+  () => visit('lost twice in a row, it comes back with less', async (page, ready) => {
+    await page.goto(home.replace('graphics=low', 'graphics=medium'))
+    await ready()
+    assert.equal(await page.evaluate(() => lauftal.stage.quality.lite), undefined)
+    for (const lite of [undefined, true]) {
+      await page.evaluate(() => {
+        window.old = true
+        lauftal.stage.renderer.getContext().getExtension('WEBGL_lose_context').loseContext()
+      })
+      await page.waitForFunction(() => !window.old, null, { timeout: 60000, polling: 100 })
+      await ready()
+      assert.equal(await page.evaluate(() => lauftal.stage.quality.lite), lite)
+    }
+    assert.equal(await page.evaluate(() => new URL(location.href).searchParams.get('graphics')), 'medium', 'what was picked stays')
+  }),
+  () => visit('a browser that holds back the graphics is asked again', async (page) => {
+    assert.ok((await page.evaluate(() => window.refused)) >= 4)
+    assert.ok(await page.evaluate(() => window.said.includes('Waiting for the graphics chip')))
+  }, { before: () => {
+    window.refused = 0
+    window.said = []
+    const get = HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext = function (kind, ...more) {
+      if (kind !== 'webgl2' || window.refused >= 4) return get.call(this, kind, ...more)
+      window.refused++
+      setTimeout(() => window.said.push(document.getElementById('loading').textContent), 20)
+      return null
+    }
+  } }),
   () => visit('other graphics while on a lift', async (page, ready) => {
     await page.evaluate(() => {
       window.old = true
@@ -1483,6 +1513,134 @@ const tests = [
       assert.ok(now < all * (name === 'trees' ? 0.5 : 0.95), `${name}: ${now} of ${all} worked out`)
     }
   }, { draw: true }),
+  () => visit('start partway down a run, from the start page and from the map', async (page) => {
+    const names = await page.$$eval('#starts button', (l) => l.map((b) => b.textContent))
+    assert.ok(names.length >= 3 && names[0] === 'Top', names.join())
+    await page.click('#starts button:last-child')
+    assert.equal(await page.getAttribute('#starts button:last-child', 'aria-pressed'), 'true')
+    await dropIn(page)
+    const at = () => page.evaluate(() => { const { p, world } = lauftal, run = world.runs.find((r) => r.n === 1); return { s: world.beside(run, p.x, p.z).s, long: run.length, timed: !!lauftal.attempt, air: p.air } })
+    let now = await at()
+    assert.ok(now.s > now.long - 800 && !now.timed && !now.air, JSON.stringify(now))
+    // Another mountain has other places.
+    await page.evaluate(() => lauftal.act.map())
+    const goal = await page.evaluate(() => { const { world } = lauftal, q = world.onRun(world.runs[6], 1200), box = document.getElementById('chart').getBoundingClientRect(); return [box.left + ((q.x + 2500) / 5000) * box.width, box.top + ((q.z + 3500) / 3980) * box.height] })
+    await page.mouse.click(...goal)
+    assert.match(await page.textContent('#here'), /Start here/)
+    const run = await page.textContent('#here i')
+    await page.click('#here')
+    await page.waitForFunction(() => !document.querySelector('dialog[open]'))
+    now = await page.evaluate((n) => { const { p, world } = lauftal; return world.beside(world.runs.find((r) => r.n === n), p.x, p.z) }, +run)
+    assert.ok(now.edge < 1 && now.s > 100, JSON.stringify(now))
+    // A tap far from any run picks nothing.
+    await page.evaluate(() => lauftal.act.map())
+    assert.equal(await page.isVisible('#here'), false)
+    await page.mouse.click(4, 4)
+    assert.equal(await page.isVisible('#here'), false)
+  }),
+  () => visit('hints come when they are of use, and go for good', async (page) => {
+    await dropIn(page)
+    await run(page, 220)
+    assert.match(await page.textContent('#hint.on'), /to steer/)
+    await page.keyboard.down('ArrowLeft')
+    await run(page, 80)
+    await page.keyboard.up('ArrowLeft')
+    await run(page, 40)
+    assert.equal(await page.$('#hint.on'), null)
+    assert.ok((await page.evaluate(() => JSON.parse(localStorage.getItem(Object.keys(localStorage).find((k) => localStorage[k].includes('learnt')))).learnt)).includes('steer'))
+    // Switched off there are none; switched on again they start anew.
+    await page.evaluate(() => { document.querySelector('[data-set=hints] [data-to=false]').click() })
+    await run(page, 900)
+    assert.equal(await page.$('#hint.on'), null)
+    await page.evaluate(() => { document.querySelector('[data-set=hints] [data-to=true]').click() })
+    assert.deepEqual(await page.evaluate(() => lauftal.saved.learnt), [])
+  }),
+  () => visit('a fall can be taken back, but not the time it took', async (page) => {
+    await dropIn(page)
+    await run(page, 420)
+    const before = await page.evaluate(() => { const { p } = lauftal; p.chain = 500; p.chainTime = 30; for (let i = 0; i < 90; i++) lauftal.tick(1 / 60, false); return { t: lauftal.attempt.t, time: p.time, chain: p.chain } })
+    assert.equal(before.chain, 500)
+    assert.equal(await page.isVisible('#fallen'), false)
+    await page.evaluate(() => { lauftal.fall(); for (let i = 0; i < 40; i++) lauftal.tick(1 / 60, false) })
+    assert.equal(await page.isVisible('#undobtn'), true)
+    await page.click('#undobtn')
+    await page.waitForFunction(() => !lauftal.p.crash)
+    const after = await page.evaluate(() => { const { p, attempt } = lauftal; return { t: attempt.t, time: p.time, speed: p.speed, air: p.air } })
+    assert.ok(after.time < before.time - 1.9 && after.time > before.time - 4 && after.speed > 1 && !after.air, JSON.stringify([before, after]))
+    assert.ok(after.t >= before.t + 0.6, 'the clock went on')
+    await run(page, 1)
+    assert.equal(await page.isVisible('#fallen'), false)
+    // Points that were counted in the meantime are not counted twice.
+    const points = await page.evaluate(async () => {
+      const { p } = lauftal
+      for (let i = 0; i < 200; i++) lauftal.tick(1 / 60, false)
+      Object.assign(lauftal.p, { chain: 300, chainTime: 0.9 })
+      for (let i = 0; i < 90; i++) lauftal.tick(1 / 60, false)
+      const sum = lauftal.session.points
+      lauftal.fall()
+      for (let i = 0; i < 5; i++) lauftal.tick(1 / 60, false)
+      lauftal.act.undo()
+      await new Promise((r) => setTimeout(r, 500))
+      return [sum, lauftal.session.points, lauftal.p.chain, !!p, lauftal.p.crash]
+    })
+    assert.ok(points[0] >= 300 && points[1] === points[0] && points[2] === 0 && !points[4], JSON.stringify(points))
+  }),
+  () => visit('watch a run again, and come back to where you were', async (page) => {
+    await dropIn(page)
+    await run(page, 300)
+    await page.keyboard.down('ArrowRight')
+    await run(page, 240)
+    await page.keyboard.up('ArrowRight')
+    const state = () => page.evaluate(() => { const { p, mode, attempt, deform, lifts } = lauftal; return { x: p.x, z: p.z, time: p.time, speed: p.speed, mode, t: attempt?.t, until: deform.until, tracks: deform.mine.next } })
+    const before = await state()
+    await page.keyboard.press('b')
+    await page.waitForFunction(() => lauftal.mode === 'replay')
+    await run(page, 60)
+    const seen = await page.evaluate(() => ({ ...lauftal.seen, t: lauftal.replay.t, length: lauftal.replay.length, until: lauftal.deform.until, clock: lauftal.deform.clock }))
+    assert.ok(Math.abs(seen.t - 1) < 0.05 && seen.length > 8.5 && seen.until < seen.clock - 6, JSON.stringify(seen))
+    // Slow motion, a pause and a jump to the end, where it stops.
+    await page.click('#replaypace')
+    await run(page, 60)
+    assert.ok(Math.abs((await page.evaluate(() => lauftal.replay.t)) - 1.5) < 0.05)
+    await page.click('#replayplay')
+    await run(page, 30)
+    assert.ok(Math.abs((await page.evaluate(() => lauftal.replay.t)) - 1.5) < 0.05)
+    for (const camera of ['Behind', 'From the piste', 'Free camera']) {
+      await page.click('#replaycamera')
+      assert.equal(await page.textContent('#replaycamera'), camera)
+      await page.evaluate(() => { lauftal.replay.playing = true })
+      await run(page, 40)
+      const far = await page.evaluate(() => { const c = lauftal.stage.camera.position, { x, y, z } = lauftal.seen; return Math.hypot(c.x - x, c.y - y, c.z - z) })
+      assert.ok(far > 1.5 && far < 70, `${camera}: ${far} m away`)
+    }
+    await page.evaluate(() => lauftal.replay.seek(99))
+    await run(page, 5)
+    const end = await page.evaluate(() => [lauftal.replay.playing, lauftal.seen.x, lauftal.seen.z])
+    assert.ok(!end[0] && Math.hypot(end[1] - before.x, end[2] - before.z) < 1.5, JSON.stringify(end))
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => lauftal.mode === 'ski')
+    const after = await state()
+    assert.deepEqual({ ...after, until: 0 }, { ...before, until: 0 })
+    assert.equal(after.until, Infinity)
+    // From the menu, and back to the menu.
+    await page.evaluate(() => lauftal.act.pause())
+    await page.click('#watch')
+    await page.waitForFunction(() => lauftal.mode === 'replay')
+    await run(page, 10)
+    await page.click('#replaydone')
+    await page.waitForFunction(() => lauftal.mode === 'ski' && document.querySelector('#pause[open]'))
+    await page.click('#resume')
+    // On a lift the run before it can still be watched, and the lift waits.
+    await page.evaluate(() => lauftal.board(lauftal.world.lines[0]))
+    await run(page, 60)
+    const time = await page.evaluate(() => { lauftal.watch(); return lauftal.lifts.time })
+    await page.waitForFunction(() => lauftal.mode === 'replay')
+    await run(page, 120)
+    await page.click('#replaydone')
+    await page.waitForFunction(() => lauftal.mode === 'ride')
+    assert.equal(await page.evaluate(() => lauftal.lifts.time), time)
+    await run(page, 30)
+  }),
   () => visit('tracks on a piste: half a centimetre to two, and a scratch on ice', async (page) => {
     const seen = await page.evaluate(() => {
       window.requestAnimationFrame = () => 0

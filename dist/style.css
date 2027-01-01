@@ -309,3 +309,37 @@ tr + tr { border-top: 1.5px solid #d3e1ec }
 /* A big screen stands further away. */
 @media (min-width: 1700px) and (min-height: 900px) { #lobby, #version, #hud, #pause .card, #side, #toast, #result, #prompt, #trick, #designer :is(header, section, [data-is=word], [data-is=poses]) { zoom: 1.3 } #designer { --board: 533px } #designer section { width: 410px } #designer [data-is=poses] { right: 388px } }
 @media (min-width: 2400px) and (min-height: 1300px) { #lobby, #version, #hud, #pause .card, #side, #toast, #result, #prompt, #trick, #designer :is(header, section, [data-is=word], [data-is=poses]) { zoom: 1.7 } #designer { --board: 697px } }
+
+/* Places to start from, under the name of the run. */
+#starts { display: flex; gap: 6px; margin: 7px 0 0 -2px; flex-wrap: wrap } #starts:empty { display: none }
+#starts button { min-height: 44px; padding: 7px 17px 8px; font-size: 16px; background: #0f2a43b8; color: #fff; text-shadow: none; clip-path: polygon(9px 0, 100% 0, calc(100% - 9px) 100%, 0 100%); transition: background .15s }
+#starts button:hover { background: var(--ink) } #starts [aria-pressed=true] { background: #fff; color: var(--ink) } #starts button:focus-visible { outline-offset: -4px }
+@media (max-height: 460px) { #topname { font-size: clamp(40px, 17vh, 78px) } #starts { flex-wrap: nowrap; overflow-x: auto; max-width: calc(100vw - var(--l) - var(--r)); scrollbar-width: none } #starts button { flex: none; white-space: nowrap } #topnote { display: none } #ways { margin: 2px 0 0 -7px } #choice { padding-bottom: 8px } }
+/* Hints, and what you can do after a fall. */
+#hint { position: fixed; z-index: 3; left: 50%; bottom: calc(var(--b) + 30px); transform: translate(-50%, 8px); background: #0f2a43d9; color: #fff; padding: 9px 20px 10px; font-size: 18px; line-height: 1.5; white-space: pre-wrap; width: max-content; max-width: 88vw; text-align: center; opacity: 0; transition: opacity .25s, transform .25s; pointer-events: none }
+#hint.on { opacity: 1; transform: translate(-50%, 0) } #hint kbd { box-shadow: none; margin: 0 2px } .steers #thumb { display: none } #hint b { color: #ffb99e }
+#fallen { position: fixed; z-index: 3; left: 50%; bottom: calc(var(--b) + 26px); transform: translateX(-50%); display: none; gap: 8px; align-items: stretch } #fallen.on { display: flex }
+#fallen button { white-space: nowrap } #fallen button:not(.sign) { background: #0f2a43d9; color: #fff; padding: 10px 18px; font-size: 18px; min-height: 52px } #fallen button:not(.sign):hover { background: var(--ink) }
+#fallen kbd { margin-left: 8px; box-shadow: none } .touch #fallen kbd { display: none }
+#pads .wanted { animation: wanted 1s ease-in-out infinite alternate } @keyframes wanted { to { box-shadow: 0 0 0 7px #ffffffc0 } }
+#result .again { pointer-events: auto; background: #ffffff24; color: #fff; padding: 9px 18px; min-height: 46px; margin-top: 12px } #result .again:hover { background: #ffffff40 } #result:not(.on) .again { visibility: hidden }
+body:not([data-mode=ski]) :is(#hint, #fallen), .paused :is(#hint, #fallen), [data-mode=replay] :is(#prompt, #trick, #toast, #result) { display: none }
+/* The replay. */
+#replay { display: none } [data-mode=replay] #replay { display: block }
+#replaydone { position: fixed; z-index: 3; top: var(--t); right: var(--r) }
+#replay > div { position: fixed; z-index: 3; inset: auto 0 0; display: flex; align-items: center; gap: 12px; padding: 44px var(--r) var(--b) var(--l); color: #fff; background: linear-gradient(#0f2a4300, #0f2a43d9 60%); pointer-events: none } #replay > div > * { pointer-events: auto }
+#replay > div button { min-height: 48px; background: #ffffff24; color: #fff; padding: 8px 14px; white-space: nowrap } #replay > div button:hover { background: #ffffff40 }
+#replay #replayplay { width: 52px; padding: 0; display: grid; place-items: center; flex: none } #replayplay svg { width: 26px; fill: currentColor } #replayplay .stop, #replayplay.playing .go { display: none } #replayplay.playing .stop { display: inline }
+#replaytime { font-variant-numeric: tabular-nums; white-space: nowrap } #replaypace { min-width: 54px } #replaycamera { min-width: 136px }
+#replaybar { flex: 1; min-width: 60px; height: 48px; margin: 0; background: none; appearance: none; -webkit-appearance: none; cursor: pointer; touch-action: none }
+#replaybar::-webkit-slider-runnable-track { height: 8px; background: linear-gradient(90deg, var(--signal) calc(100% * var(--much, 0)), #ffffff4d 0) } #replaybar::-moz-range-track { height: 8px; background: linear-gradient(90deg, var(--signal) calc(100% * var(--much, 0)), #ffffff4d 0) }
+#replaybar::-webkit-slider-thumb { -webkit-appearance: none; width: 24px; height: 24px; margin-top: -8px; border-radius: 50%; background: #fff } #replaybar::-moz-range-thumb { width: 24px; height: 24px; border: 0; border-radius: 50%; background: #fff }
+#replaybar:focus-visible { outline: 3px solid #fff; outline-offset: -6px }
+#mark { position: absolute; width: 26px; height: 26px; transform: translate(-50%, -50%); border-radius: 50%; background: var(--signal); box-shadow: 0 0 0 4px #fff, 0 2px 12px #0f2a4380; pointer-events: none } #mark[hidden], #here[hidden] { display: none }
+#here { position: absolute; left: var(--l); top: var(--t); display: flex; align-items: center; gap: 11px; text-align: left; line-height: 1.15 } #here small { display: block; font-size: 14px }
+@media (orientation: portrait) {
+  .touch :is(#hint, #fallen) { bottom: calc(var(--b) + 206px) } #fallen { gap: 5px } #fallen button, #fallen button:not(.sign) { font-size: 16px; padding-left: 15px } #fallen .sign { padding-right: 30px }
+  #replay > div { flex-wrap: wrap } #replaybar { order: -1; flex: 1 0 100% } #replaytime { flex: 1 }
+}
+/* A very low window has no room for the name, which the mountain below shows too. */
+@media (max-height: 320px) { #topname { position: absolute; opacity: 0 } #lobby h1 { opacity: 0 } #version { display: none } }

@@ -44,6 +44,7 @@
         <p id="topnote"></p>
         <div id="ways" role="group" aria-label="Run"></div>
         <p id="way"><b id="wayname"></b><span id="waynote"></span><span id="waybest"></span></p>
+        <div id="starts" role="group" aria-label="Where to start"></div>
       </div>
       <button id="go" class="sign">Drop in</button>
       <div id="peaks" role="group" aria-label="Start from"></div>
@@ -65,6 +66,21 @@
     <div id="toast" role="status"></div>
     <div id="result" role="status"></div>
     <button id="prompt" class="sign"></button>
+    <p id="hint" role="status"></p>
+    <div id="fallen">
+      <button id="undobtn" class="sign">Take it back <kbd>Backspace</kbd></button>
+      <button id="watchbtn">Watch it again <kbd>B</kbd></button>
+    </div>
+    <section id="replay" aria-label="Replay">
+      <button id="replaydone" class="sign">Done</button>
+      <div>
+        <button id="replayplay"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="go" d="M7 4l13 8-13 8z"/><path class="stop" d="M7 4h4v16H7zM14 4h4v16h-4z"/></svg></button>
+        <input id="replaybar" type="range" min="0" max="1" step="any" value="0" aria-label="Where in the replay" />
+        <span id="replaytime"></span>
+        <button id="replaypace"></button>
+        <button id="replaycamera"></button>
+      </div>
+    </section>
 
     <div id="pads" role="group" aria-label="Skiing controls">
       <span id="thumb" aria-hidden="true">Drag to steer</span>
@@ -81,6 +97,7 @@
           <p id="pausenote"></p>
           <button id="resume" class="sign">Keep skiing</button>
           <button id="again">Back to last safe spot</button>
+          <button id="watch">Watch your last run</button>
           <button id="openmap2">Piste map</button>
           <button id="wear"><span id="outfit-label">Outfit</span><small id="outfit"></small></button>
           <button id="tune2">Settings</button>
@@ -115,6 +132,7 @@
             </section>
             <section data-page="play" hidden>
               <h3>Camera</h3><div data-set="view"></div>
+              <h3>Hints while you ski</h3><div data-set="hints"></div>
               <h3>Sound</h3><div data-set="sound"></div>
             </section>
             <section data-page="help" hidden>
@@ -127,6 +145,7 @@
               <tr><th>Sharper carve, or grab in the air</th><td><kbd>Shift</kbd></td></tr>
               <tr><th>Ride a lift, skip the ride</th><td><kbd>E</kbd></td></tr>
               <tr><th>Map, view, back on your feet</th><td><kbd>M</kbd> <kbd>V</kbd> <kbd>R</kbd></td></tr>
+              <tr><th>Take back a fall, watch it again</th><td><kbd>Backspace</kbd> <kbd>B</kbd></td></tr>
               <tr><th>Standing still: take off a layer</th><td><kbd>L</kbd></td></tr>
               <tr><th>Time of day, weather</th><td><kbd>T</kbd> <kbd>N</kbd></td></tr>
               <tr><th>Frame times</th><td><kbd>F</kbd></td></tr>
@@ -183,7 +202,7 @@
 
     <dialog id="map" class="panel" aria-label="Piste map" tabindex="-1">
       <div class="split" tabindex="-1">
-        <div id="sheet"><canvas id="chart" role="img" aria-label="Map of the runs and lifts"></canvas></div>
+        <div id="sheet"><canvas id="chart" role="img" aria-label="Map of the runs and lifts"></canvas><i id="mark" hidden></i><button id="here" class="sign" hidden></button></div>
         <div id="side">
           <header><h2>Piste map</h2><button id="closemap" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19" /></svg></button></header>
           <div id="tally"></div>

@@ -2,7 +2,7 @@
 // every field is checked by itself: a bad one goes back to its default and the rest is kept.
 import { tidy } from './look.js'
 
-const FRESH = { best: {}, bells: [], trails: [], links: [], score: 0, top: 0, down: 0, view: 'chase', time: 'morning', weather: '', sound: true, meter: false, spare: false, tier: '', own: {}, outfit: 'classic', look: null }
+const FRESH = { best: {}, bells: [], trails: [], links: [], score: 0, top: 0, down: 0, hints: true, learnt: [], view: 'chase', time: 'morning', weather: '', sound: true, meter: false, spare: false, tier: '', own: {}, outfit: 'classic', look: null }
 
 const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const amount = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0
@@ -48,6 +48,8 @@ export function readSave(text, choices) {
     top: number(150),
     down: number(1e9),
     sound: yes,
+    hints: yes,
+    learnt: list('string'), // hints that are no longer needed
     meter: yes,
     spare: yes,
     // Someone from the designer: see look.js.

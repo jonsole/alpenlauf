@@ -280,9 +280,11 @@ export class Deform {
     this.traffic = world && new Traffic(world)
     this.clock = this.snow = 0 // s, and metres of new snow, since the start
     this.wear = this.cover = 0 // see Traffic.within
+    this.until = Infinity // in a replay, your tracks are those you had made by then
     this.loadNear = (x0, z0, x1, z1, put) => {
       this.traffic?.within(x0, z0, x1, z1, this.wear, this.cover, false, put)
       for (const past of [this.theirs, this.mine]) past.within(x0, z0, x1, z1, (d, o) => {
+        if (past === this.mine && d[o + 9] > this.until) return
         const less = this.snow - d[o + 10], light = d[o + 8]
         let depth = d[o + 5], heap = d[o + 6]
         // Light snow has fallen in by now: what is left of the hole, see Slump.
@@ -297,6 +299,7 @@ export class Deform {
     this.loadFar = (x0, z0, x1, z1, put) => {
       this.traffic?.within(x0, z0, x1, z1, this.wear, this.cover, true, (ax, az, bx, bz, width, depth) => put(ax, az, bx, bz, width, faint(depth), 0, 0, 0))
       for (const past of [this.theirs, this.mine]) past.within(x0, z0, x1, z1, (d, o) => {
+        if (past === this.mine && d[o + 9] > this.until) return
         const depth = faint(d[o + 5]) - 3 * (this.snow - d[o + 10])
         if (depth > 0) put(d[o], d[o + 1], d[o + 2], d[o + 3], max(d[o + 4], 0.16), depth, 0, 0, 1)
       })
@@ -330,7 +333,13 @@ export class Deform {
     if (this.near.add(ax, az, bx, bz, width, depth, heap, side, light)) this.slump.active.touch(ax, az, bx, bz, width * 2.4 + RIM, depth > 0.11 && light > LOOSE)
     if (depth > 0.12) this.loose = 4
     this.far.add(ax, az, bx, bz, max(width, 0.16), faint(depth), 0, 0, 1)
-    past.add(ax, az, bx, bz, width, depth, heap, side, light, this.clock, this.snow)
+    // What is drawn in a replay is remembered already.
+    if (past !== this.mine || this.until === Infinity) past.add(ax, az, bx, bz, width, depth, heap, side, light, this.clock, this.snow)
+  }
+  // Show the snow as it was at that time by `clock`, before you made the rest of your tracks. Infinity: as it is.
+  asOf(clock) {
+    this.until = clock
+    this.reload()
   }
   // `snow` metres of new snow have fallen: hollows fill, banks soften.
   // Then loose snow settles round (x, z), going (vx, vz).

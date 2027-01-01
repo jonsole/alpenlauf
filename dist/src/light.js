@@ -276,10 +276,26 @@ export function forgetDepth(renderer) {
 
 const _a = new T.Vector3(), _b = new T.Vector3()
 
+// The way to the graphics card. Right after a browser has lost it, it may say no for a minute or two, so
+// this asks again for a while. `wait(n)` is called before each new try, and says how it goes on.
+export async function connect(canvas, wait) {
+  const ask = { antialias: false, alpha: false, depth: false, stencil: false }
+  let why = ''
+  const hear = (e) => (why = e.statusMessage || why)
+  canvas.addEventListener('webglcontextcreationerror', hear)
+  try {
+    for (let n = 1; ; n++) {
+      const gl = canvas.getContext('webgl2', { ...ask, powerPreference: 'high-performance' }) || canvas.getContext('webgl2', ask)
+      if (gl) return gl
+      if (!self.WebGL2RenderingContext || !(await wait(n))) throw Object.assign(new Error('WebGL 2 is unavailable'), { why, known: !!self.WebGL2RenderingContext })
+    }
+  } finally {
+    canvas.removeEventListener('webglcontextcreationerror', hear)
+  }
+}
+
 export class Stage {
-  constructor(canvas, quality) {
-    const ask = { antialias: false, alpha: false, depth: false, stencil: false }, gl = canvas.getContext('webgl2', { ...ask, powerPreference: 'high-performance' }) || canvas.getContext('webgl2', ask)
-    if (!gl) throw new Error('WebGL 2 is unavailable')
+  constructor(canvas, quality, gl) {
     // Without these there is no way to draw light brighter than white.
     if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) throw new Error('WebGL cannot draw into float pictures here')
     this.quality = quality

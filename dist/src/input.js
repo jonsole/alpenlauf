@@ -19,7 +19,7 @@ export class Input {
     this.stale = new Map() // what was held on the gamepad when everything was let go of, and how far
     this.dropped = false // everything was let go of, and not by the player
     this.press = press
-    const once = { KeyR: 'reset', KeyE: 'lift', Enter: 'lift', KeyM: 'map', KeyV: 'view', KeyL: 'layer', KeyP: 'pause', Escape: 'pause', KeyN: 'weather', KeyT: 'time', KeyF: 'meter' }
+    const once = { KeyR: 'reset', KeyE: 'lift', Enter: 'lift', KeyM: 'map', KeyV: 'view', KeyL: 'layer', Backspace: 'undo', KeyB: 'watch', KeyP: 'pause', Escape: 'pause', KeyN: 'weather', KeyT: 'time', KeyF: 'meter' }
     addEventListener('keydown', (e) => {
       if (e.defaultPrevented || e.target.isContentEditable || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return
       if (KEYS.has(e.code)) {
@@ -30,7 +30,7 @@ export class Input {
         if (!e.repeat && e.code === 'Space') press('jump')
       } else if (once[e.code] && !e.repeat && !(e.code === 'Enter' && e.target.tagName === 'BUTTON')) {
         // The browser would close the open menu by itself.
-        if (e.code === 'Escape') e.preventDefault()
+        if (e.code === 'Escape' || e.code === 'Backspace') e.preventDefault()
         press(once[e.code])
       }
     })
@@ -125,7 +125,7 @@ export class Input {
   buttons() {
     const pad = this.#gamepad()
     if (!pad) return void (this.pad = {})
-    for (const [i, name] of [[0, 'jump'], [1, 'lift'], [2, 'view'], [3, 'reset'], [8, 'map'], [9, 'pause']]) {
+    for (const [i, name] of [[0, 'jump'], [1, 'lift'], [2, 'view'], [3, 'back'], [8, 'map'], [9, 'pause']]) {
       const on = (pad.buttons[i]?.value || 0) > 0.5
       if (on && !this.pad[i]) this.press(name)
       this.pad[i] = on

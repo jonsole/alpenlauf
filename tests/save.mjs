@@ -5,10 +5,10 @@ import { readSave, keepKnown, merge } from '../dist/src/save.js'
 const choices = { view: ['chase', 'wide'], time: ['morning', 'night'], weather: ['blue', 'storm'], tier: ['low', 'high'], outfit: ['classic', 'glacier'] }
 const read = (v) => readSave(typeof v === 'string' || v === null ? v : JSON.stringify(v), choices)
 const fresh = read(null)
-assert.deepEqual(fresh, { best: {}, bells: [], trails: [], links: [], score: 0, top: 0, down: 0, view: 'chase', time: 'morning', weather: '', sound: true, meter: false, spare: false, tier: '', own: {}, outfit: 'classic', look: null })
+assert.deepEqual(fresh, { best: {}, bells: [], trails: [], links: [], score: 0, top: 0, down: 0, hints: true, learnt: [], view: 'chase', time: 'morning', weather: '', sound: true, meter: false, spare: false, tier: '', own: {}, outfit: 'classic', look: null })
 
 // A good one comes back as it was.
-const good = { best: { 1: 92.4, 7: 130 }, bells: [0, 5], trails: ['Fuchsloch'], links: ['Querweg'], score: 1200, top: 31.5, down: 8400, view: 'wide', time: 'night', weather: 'storm', sound: false, meter: true, spare: true, tier: 'high', own: { sharp: 'low' }, outfit: 'glacier', look: null }
+const good = { best: { 1: 92.4, 7: 130 }, bells: [0, 5], trails: ['Fuchsloch'], links: ['Querweg'], score: 1200, top: 31.5, down: 8400, hints: false, learnt: ['steer'], view: 'wide', time: 'night', weather: 'storm', sound: false, meter: true, spare: true, tier: 'high', own: { sharp: 'low' }, outfit: 'glacier', look: null }
 assert.deepEqual(read(good), good)
 assert.deepEqual(read({ own: { sharp: 'high', trees: 3 } }).own, { sharp: 'high' })
 assert.deepEqual(read({ own: ['high'] }).own, {})

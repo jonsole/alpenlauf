@@ -116,6 +116,54 @@ export class Eye {
     this.#put(dt, (wide ? 60 : 64) + (this.calm ? 5 : 17 * smooth(6, 34, v)))
   }
 
+  // Round someone in a replay: `turn` from where they are going, `tilt` up, `far` away. In your own hands.
+  orbit(p, { turn, tilt, far }, dt) {
+    const flat = hypot(p.vx, p.vz), course = flat > 1.5 && !p.crash ? atan2(p.vx, -p.vz) : this.fresh ? heading(p) : this.yaw
+    // It comes round slowly, so that quick turns are seen as turns.
+    this.yaw = this.fresh ? course : this.yaw + turnTo(this.yaw, course) * (1 - Math.exp(-dt * 1.1))
+    const a = this.yaw + turn, r = far * cos(tilt), to = new T.Vector3(p.x, p.y + 0.95 - (p.sink || 0) * 0.4, p.z)
+    if (this.fresh) this.aim.copy(to)
+    else {
+      this.aim.x = ease(this.aim.x, to.x, 14, dt) + p.vx * dt * 0.93
+      this.aim.z = ease(this.aim.z, to.z, 14, dt) + p.vz * dt * 0.93
+      this.aim.y = ease(this.aim.y, to.y, 9, dt) + p.vy * dt * 0.8
+    }
+    this.pos.set(this.aim.x + sin(a) * r, this.aim.y + sin(tilt) * far, this.aim.z - cos(a) * r)
+    this.#clear(this.pos, 0.45, p.y)
+    this.#outside(p)
+    this.#clear(this.pos, 0.45, p.y)
+    this.roll = 0
+    this.#put(dt, 56)
+  }
+  // Somebody with a camera stands beside the piste, and the next one further down. `soon(t)`: where the skier is t seconds later.
+  beside(p, soon, dt) {
+    const { post } = this, d = post && hypot(post.x - p.x, post.z - p.z)
+    if (this.fresh || !post || (d > 26 && d > this.was + 1e-3) || d > 75) {
+      const q = soon(1.9), w = soon(2.1), l = hypot(w.x - q.x, w.z - q.z), yaw = l > 0.05 ? atan2(w.x - q.x, -(w.z - q.z)) : heading(p)
+      this.left = !this.left
+      let best = null
+      for (const out of this.left ? [7, -7, 10, -10, 5] : [-7, 7, -10, 10, -5]) {
+        const x = q.x + cos(yaw) * out, z = q.z + sin(yaw) * out
+        if (![...this.world.near(x, z, 4)].some((t) => hypot(t.x - x, t.z - z) < 2.6 + t.r)) {
+          best = [x, z]
+          break
+        }
+        best ||= [x, z]
+      }
+      this.post = new T.Vector3(best[0], this.world.height(best[0], best[1], q.y) + 1.7, best[1])
+      this.fresh = true
+    }
+    this.was = hypot(this.post.x - p.x, this.post.z - p.z)
+    this.pos.copy(this.post)
+    const to = new T.Vector3(p.x, p.y + 0.9, p.z)
+    if (this.fresh) this.aim.copy(to)
+    else this.aim.lerp(to, 1 - Math.exp(-dt * 16)).add(new T.Vector3(p.vx, p.vy, p.vz).multiplyScalar(dt * 0.9))
+    this.#clear(this.pos, 1)
+    this.#outside(p)
+    this.roll = 0
+    this.#put(dt, clamp((2 * Math.atan(2.6 / max(this.was, 2)) * 180) / PI, 15, 62))
+  }
+
   // Beside a cabin, chair or button on its way up.
   ride(at, heading, dt, kind, t, d) {
     const drag = kind === 'button', a = heading + PI + 0.55 + 0.35 * sin(t * 0.13) + this.turn.x, r = drag ? 6 : (kind === 'gondola' ? 13 : 8.5) + 7 * smooth(46, 16, d)
